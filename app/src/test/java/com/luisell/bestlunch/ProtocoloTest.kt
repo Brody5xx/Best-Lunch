@@ -30,7 +30,16 @@ class ProtocoloTest {
         assertEquals(80, s.temperatura)
         assertEquals(750, s.horaComidaMin)
         assertEquals(85, s.bateria)
+        assertEquals(80, s.temperaturaC)
         assertEquals(true, s.cargando)
         assertEquals(30, s.minutosProgramados)
+    }
+
+    @Test fun bateria() {
+        assertEquals(50, Protocolo.bateriaPorciento(2))
+        assertEquals(100, Protocolo.bateriaPorciento(4))
+        assertEquals(25, Protocolo.bateriaPorciento(1))
+        assertEquals(0, Protocolo.bateriaPorciento(0))
+        assertEquals(85, Protocolo.bateriaPorciento(85))
     }
 }

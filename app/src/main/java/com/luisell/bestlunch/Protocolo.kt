@@ -73,11 +73,20 @@ object Protocolo {
         val minutosRestantes: Int,
         val temperatura: Int,
         val horaComidaMin: Int,
-        val bateria: Int,
+        val bateria: Int,          // ya en porciento 0..100
         val cargando: Boolean,
         val banderas: Int,
-        val minutosProgramados: Int
-    )
+        val minutosProgramados: Int,
+        val bateriaCruda: Int = bateria
+    ) {
+        val bloqueada get() = banderas and 0x01 != 0
+        val enFahrenheit get() = banderas and 0x02 != 0
+        /** Temperatura siempre en °C (la lonchera la manda en °F si está en modo °F) */
+        val temperaturaC get() = if (enFahrenheit) Math.round((temperatura - 32) * 5f / 9f) else temperatura
+    }
+
+    /** La lonchera manda 1..4 rayitas (cada una 25%) o un porciento directo */
+    fun bateriaPorciento(v: Int) = if (v in 1..4) v * 25 else v.coerceIn(0, 100)
 
     fun estadoDe(c: Int) = when (c) {
         0 -> Estado.LISTO
@@ -101,7 +110,8 @@ object Protocolo {
                 minutosRestantes = u[3] or (u[4] shl 8),
                 temperatura = u[5],
                 horaComidaMin = u[6] or (u[7] shl 8),
-                bateria = u[8],
+                bateria = bateriaPorciento(u[8]),
+                bateriaCruda = u[8],
                 cargando = u[9] != 0,
                 banderas = u[10],
                 minutosProgramados = (u[11] shl 8) or u[12]

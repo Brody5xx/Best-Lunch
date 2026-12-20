@@ -17,7 +17,7 @@ import android.os.Looper
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w411dp-h891dp-night-xxhdpi")
+@Config(sdk = [34], qualifiers = "es-w411dp-h891dp-night-xxhdpi")
 class Capturas {
     private fun foto(v: View, nombre: String) {
         val w = 1080; val h = 2340
@@ -32,7 +32,15 @@ class Capturas {
     @Test fun pantallas() {
         val act = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
+        val mc = MainActivity::class.java.getDeclaredMethod("mostrarConexion", Lonchera.Conexion::class.java); mc.isAccessible = true
+        mc.invoke(act, Lonchera.Conexion.CONECTADO)
+        val me = MainActivity::class.java.getDeclaredMethod("mostrarEstado", Protocolo.Status::class.java); me.isAccessible = true
+        me.invoke(act, Protocolo.Status(Protocolo.Estado.LISTO, 0, 0, 18, 0, 50, false, 0, 0))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
         foto(act.window.decorView, "inicio")
+        me.invoke(act, Protocolo.Status(Protocolo.Estado.CALENTANDO, 2, 18, 72, 0, 25, true, 0, 30))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2300))
+        foto(act.window.decorView, "cargando")
         val m = MainActivity::class.java.getDeclaredMethod("ajustes"); m.isAccessible = true; m.invoke(act)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         val d = ShadowDialog.getLatestDialog()

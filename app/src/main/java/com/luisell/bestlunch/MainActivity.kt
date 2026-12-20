@@ -39,6 +39,9 @@ class MainActivity : Activity() {
     private lateinit var punto: View
     private lateinit var txtNombre: TextView
     private lateinit var txtInfo: TextView
+    private lateinit var bateria: Bateria
+    private lateinit var txtBateria: TextView
+    private lateinit var filaBateria: LinearLayout
     private lateinit var btnConectar: TextView
     private lateinit var btnEncender: ImageView
     private lateinit var anillo: Anillo
@@ -139,12 +142,34 @@ class MainActivity : Activity() {
         }
         fila.addView(btnEncender, LinearLayout.LayoutParams(dp(42), dp(42)).apply { leftMargin = dp(4) })
         tarjeta.addView(fila)
+        val filaInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(26), dp(4), 0, dp(12))
+        }
         txtInfo = TextView(this).apply {
             textSize = 14f
             setTextColor(t.suave)
-            setPadding(dp(26), dp(4), 0, dp(12))
         }
-        tarjeta.addView(txtInfo)
+        filaInfo.addView(txtInfo)
+        filaBateria = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            background = redondo(t.anilloFondo, dp(14).toFloat())
+        }
+        bateria = Bateria(this).apply { colorBorde = t.suave }
+        filaBateria.addView(bateria)
+        txtBateria = TextView(this).apply {
+            textSize = 14f
+            setTextColor(t.texto)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(8), 0, 0, 0)
+        }
+        filaBateria.addView(txtBateria)
+        filaInfo.addView(filaBateria, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        tarjeta.addView(filaInfo)
         btnConectar = TextView(this).apply {
             gravity = Gravity.CENTER
             textSize = 16f
@@ -308,6 +333,9 @@ class MainActivity : Activity() {
 
         if (!conectado) {
             txtInfo.text = info
+            if (filaBateria.visibility == View.VISIBLE)
+                filaBateria.animate().alpha(0f).setDuration(200).withEndAction { filaBateria.visibility = View.GONE }.start()
+            bateriaAntes = -1
             anillo.titulo = "--"
             anillo.subtitulo = info
             anillo.activo = false
@@ -328,28 +356,28 @@ class MainActivity : Activity() {
     }
 
     private fun mostrarEstado(s: Protocolo.Status) {
-        val bat = if (s.bateria in 1..100) L.t("Batería ${s.bateria}%", "Battery ${s.bateria}%") else ""
-        val carga = if (s.cargando) L.t(" · cargando", " · charging") else ""
-        txtInfo.text = L.t("Conectada", "Connected") + (if (bat.isNotEmpty()) " · $bat" else "") + carga
+        txtInfo.text = if (s.cargando) L.t("Conectada · cargando", "Connected · charging") else L.t("Conectada", "Connected")
+        mostrarBateria(s.bateria, s.cargando)
 
         when (s.estado) {
             Protocolo.Estado.LISTO -> {
                 anillo.titulo = L.t("Lista", "Ready")
-                anillo.subtitulo = L.t("Elige una función", "Choose a function")
+                anillo.subtitulo = L.t("Elige una función", "Choose a function") +
+                    (if (s.temperatura > 0) " · " + grados(s.temperaturaC) else "")
                 anillo.activo = false
                 anillo.ponerProgreso(0f)
                 marcarModo(0)
             }
             Protocolo.Estado.CALENTANDO -> {
                 anillo.titulo = "${s.minutosRestantes} min"
-                anillo.subtitulo = L.t("Calentando", "Heating") + " · " + grados(s.temperatura)
+                anillo.subtitulo = L.t("Calentando", "Heating") + " · " + grados(s.temperaturaC)
                 anillo.activo = true
                 val total = if (s.minutosProgramados > 0) s.minutosProgramados else prefs.getInt("min_calentar", 30)
                 anillo.ponerProgreso(1f - s.minutosRestantes.toFloat() / total.coerceAtLeast(1))
                 marcarModo(Protocolo.MODO_CALENTAR)
             }
             Protocolo.Estado.MANTENER -> {
-                anillo.titulo = grados(s.temperatura)
+                anillo.titulo = grados(s.temperaturaC)
                 anillo.subtitulo = L.t("Manteniendo caliente", "Keeping warm")
                 anillo.activo = true
                 anillo.ponerProgreso(1f)
@@ -380,6 +408,34 @@ class MainActivity : Activity() {
             }
         }
         anillo.invalidate()
+    }
+
+    private var bateriaAntes = -1
+
+    private fun mostrarBateria(porciento: Int, cargando: Boolean) {
+        if (filaBateria.visibility != View.VISIBLE) {
+            filaBateria.visibility = View.VISIBLE
+            filaBateria.alpha = 0f
+            filaBateria.scaleX = 0.6f; filaBateria.scaleY = 0.6f
+            filaBateria.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(380)
+                .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+        }
+        bateria.poner(porciento, cargando)
+        // el número sube o baja contando
+        val desde = if (bateriaAntes < 0) 0 else bateriaAntes
+        if (desde != porciento) {
+            ValueAnimator.ofInt(desde, porciento).apply {
+                duration = 900
+                addUpdateListener { txtBateria.text = "${it.animatedValue}%" }
+                start()
+            }
+        } else txtBateria.text = "$porciento%"
+        txtBateria.setTextColor(when {
+            cargando -> t.verde
+            porciento <= 25 -> t.rojo
+            else -> t.texto
+        })
+        bateriaAntes = porciento
     }
 
     private fun anotar(linea: String) {
