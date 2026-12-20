@@ -139,6 +139,20 @@ class Anillo(ctx: Context) : View(ctx) {
         }
         pSub.color = colorSuave
         pSub.textSize = 15 * d
-        c.drawText(subtitulo, cx, cy + 44 * d, pSub)
+        // si el texto no cabe adentro del círculo, se hace más chiquito o se parte en dos líneas
+        val maxAncho = r * 1.55f
+        if (pSub.measureText(subtitulo) <= maxAncho) {
+            c.drawText(subtitulo, cx, cy + 44 * d, pSub)
+        } else {
+            val partes = subtitulo.split(" · ", limit = 2)
+            if (partes.size == 2) {
+                pSub.textSize = 14 * d
+                c.drawText(partes[0], cx, cy + 42 * d, pSub)
+                c.drawText(partes[1], cx, cy + 62 * d, pSub)
+            } else {
+                while (pSub.measureText(subtitulo) > maxAncho && pSub.textSize > 10 * d) pSub.textSize -= 0.5f * d
+                c.drawText(subtitulo, cx, cy + 44 * d, pSub)
+            }
+        }
     }
 }

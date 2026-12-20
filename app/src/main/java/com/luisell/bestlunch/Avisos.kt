@@ -20,6 +20,7 @@ object Avisos {
     const val ID_LISTA = 1
     const val ID_TRABAJO = 2
     const val ID_FALLO = 3
+    const val ID_CUENTA = 4
 
     const val TIPO_LISTA = "lista"
     const val TIPO_ENVIAR = "enviar"
@@ -69,6 +70,7 @@ object Avisos {
         val meta = p.getLong("lista_a_las", 0L)
         if (meta != 0L && p.getLong("avisado_para", -1L) == meta) return
         p.edit().putLong("avisado_para", meta).apply()
+        c.getSystemService(NotificationManager::class.java).cancel(ID_CUENTA)
         notificar(c, ID_LISTA, L.t("Tu comida está lista", "Your meal is ready"),
             L.t("La lonchera terminó de calentar. ¡Buen provecho!", "The lunch box finished heating. Enjoy!"))
         cancelar(c, TIPO_LISTA)
@@ -111,19 +113,86 @@ object Avisos {
             if (t > ahora) programar(c, tipo, t)
             else if (t != 0L && tipo == TIPO_ENVIAR) programar(c, tipo, ahora + 5000)
         }
+        cuenta(c)
     }
 
-    // ---------- Comida lista ----------
+    // ---------- Trabajo actual (la app lo recuerda aunque no esté conectada) ----------
 
-    /** Guarda a qué hora debe estar lista la comida y pone la alarma */
+    data class Trabajo(val modo: Int, val minutos: Int, val listaMs: Long) {
+        val inicioCalorMs get() = listaMs - minutos * 60_000L
+    }
+
+    fun trabajo(c: Context): Trabajo? {
+        val p = prefs(c)
+        val t = p.getLong("lista_a_las", 0L)
+        if (t == 0L) return null
+        // se olvida solo 4 horas después de estar lista
+        if (System.currentTimeMillis() > t + 4 * 3600_000L) { olvidarComida(c); return null }
+        return Trabajo(p.getInt("trabajo_modo", Protocolo.MODO_CALENTAR), p.getInt("trabajo_min", 30), t)
+    }
+
+    /** Guarda el trabajo, pone la alarma de "lista" y la notificación con la cuenta regresiva */
+    fun iniciarTrabajo(c: Context, modo: Int, minutos: Int, listaMs: Long) {
+        prefs(c).edit()
+            .putInt("trabajo_modo", modo)
+            .putInt("trabajo_min", minutos)
+            .putLong("lista_a_las", listaMs)
+            .putLong("trabajo_guardado", System.currentTimeMillis())
+            .apply()
+        programar(c, TIPO_LISTA, listaMs)
+        cuenta(c)
+    }
+
+    /** Solo mueve la hora de "lista" (cuando la lonchera dice cuánto falta de verdad) */
     fun esperarComida(c: Context, listaMs: Long) {
         prefs(c).edit().putLong("lista_a_las", listaMs).apply()
         programar(c, TIPO_LISTA, listaMs)
+        cuenta(c)
     }
 
     fun olvidarComida(c: Context) {
-        prefs(c).edit().remove("lista_a_las").apply()
+        prefs(c).edit().remove("lista_a_las").remove("trabajo_modo").remove("trabajo_min").remove("trabajo_guardado").apply()
         cancelar(c, TIPO_LISTA)
+        c.getSystemService(NotificationManager::class.java).cancel(ID_CUENTA)
+    }
+
+    fun horaTexto(c: Context, ms: Long): String {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+        val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val m = cal.get(java.util.Calendar.MINUTE)
+        val es24 = prefs(c).getBoolean("formato24", android.text.format.DateFormat.is24HourFormat(c))
+        if (es24) return "%d:%02d".format(h, m)
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return "%d:%02d %s".format(h12, m, if (h < 12) "AM" else "PM")
+    }
+
+    /** Notificación fija con cuenta regresiva en vivo (se ve sin abrir la app) */
+    fun cuenta(c: Context) {
+        val tr = trabajo(c) ?: return
+        val ahora = System.currentTimeMillis()
+        if (ahora >= tr.listaMs) return
+        crearCanales(c)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val lista = horaTexto(c, tr.listaMs)
+        val (titulo, texto) = if (ahora < tr.inicioCalorMs)
+            L.t("Comida programada para las $lista", "Meal scheduled for $lista") to
+                L.t("Empieza a calentar a las ${horaTexto(c, tr.inicioCalorMs)}", "Starts heating at ${horaTexto(c, tr.inicioCalorMs)}")
+        else
+            L.t("Calentando tu comida", "Heating your meal") to L.t("Lista a las $lista", "Ready at $lista")
+        val n = android.app.Notification.Builder(c, CANAL_TRABAJO)
+            .setSmallIcon(R.drawable.ic_noti)
+            .setColor(Color.parseColor("#FF6A25"))
+            .setContentTitle(titulo)
+            .setContentText(texto)
+            .setWhen(tr.listaMs)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(abrirApp(c))
+        if (Build.VERSION.SDK_INT >= 24) n.setChronometerCountDown(true)
+        c.getSystemService(NotificationManager::class.java).notify(ID_CUENTA, n.build())
     }
 
     // ---------- Minutero guardado (más de 5 horas) ----------
@@ -137,7 +206,7 @@ object Avisos {
             .putInt("plan_temp", plan.tempC)
             .apply()
         programar(c, TIPO_ENVIAR, plan.comidaMs - VENTANA_MIN * 60_000L)
-        esperarComida(c, plan.comidaMs)
+        iniciarTrabajo(c, Protocolo.MODO_PROGRAMADO, plan.minutos, plan.comidaMs)
     }
 
     fun plan(c: Context): Plan? {

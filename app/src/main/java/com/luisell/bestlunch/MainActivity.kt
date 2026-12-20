@@ -345,7 +345,8 @@ class MainActivity : Activity() {
             anillo.activo = false
             anillo.ponerProgreso(0f)
             marcarModo(0)
-            mostrarPlan()
+            colores(false)
+            pintarTrabajo()
         } else {
             enviarPlanSiToca()
             val st = lonchera.ultimoEstado
@@ -380,18 +381,110 @@ class MainActivity : Activity() {
 
     private var estadoAntes: Protocolo.Estado? = null
 
-    /** Muestra el minutero guardado en el círculo (cuando falta más de 5 horas) */
-    private fun mostrarPlan(): Boolean {
-        val p = Avisos.plan(this) ?: return false
-        val c = Calendar.getInstance().apply { timeInMillis = p.comidaMs }
-        val envio = Calendar.getInstance().apply { timeInMillis = p.comidaMs - Avisos.VENTANA_MIN * 60_000L }
-        tituloHora(c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE))
-        anillo.subtitulo = L.t("Se programa sola a las ", "Auto-sends at ") + hora(envio.get(Calendar.HOUR_OF_DAY) * 60 + envio.get(Calendar.MINUTE))
-        anillo.activo = true
-        anillo.ponerProgreso(0.04f)
-        marcarModo(Protocolo.MODO_PROGRAMADO)
+    private fun horaMs(ms: Long): Int {
+        val c = Calendar.getInstance().apply { timeInMillis = ms }
+        return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+    }
+
+    /** "1 h 20 min", "45 min" */
+    private fun duracion(ms: Long): String {
+        val min = ((ms + 59_999) / 60_000).toInt()
+        val h = min / 60
+        val m = min % 60
+        return if (h > 0) (if (m > 0) "$h h $m min" else "$h h") else "$m min"
+    }
+
+    private fun colores(listo: Boolean) {
+        if (listo) { anillo.colorA = Color.parseColor("#5BE39A"); anillo.colorB = t.verde }
+        else { anillo.colorA = t.naranjaClaro; anillo.colorB = t.naranja }
+    }
+
+    /**
+     * Pinta el trabajo guardado calculando el tiempo en vivo con el reloj del teléfono.
+     * Funciona aunque la lonchera no esté conectada. Devuelve false si no hay trabajo.
+     */
+    private fun pintarTrabajo(): Boolean {
+        val tr = Avisos.trabajo(this) ?: run { colores(false); return false }
+        val ahora = System.currentTimeMillis()
+        val conectado = lonchera.conexion == Lonchera.Conexion.CONECTADO
+        val sinConexion = if (conectado) "" else L.t(" · sin conexión", " · offline")
+        when {
+            ahora >= tr.listaMs -> {
+                colores(true)
+                anillo.titulo = L.t("Lista", "Ready")
+                anillo.sufijo = ""
+                anillo.subtitulo = L.t("Caliente desde las ", "Hot since ") + hora(horaMs(tr.listaMs))
+                anillo.activo = true
+                anillo.ponerProgreso(1f)
+                marcarModo(0)
+                btnDetener.text = L.t("Ya comí", "Done eating")
+                btnDetener.setTextColor(t.verde)
+                btnDetener.background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.verde)
+                if (btnDetener.visibility != View.VISIBLE) { btnDetener.visibility = View.VISIBLE; btnDetener.entrar(0) }
+            }
+            ahora < tr.inicioCalorMs -> {
+                colores(false)
+                tituloHora(horaMs(tr.listaMs))
+                val plan = Avisos.plan(this)
+                anillo.subtitulo = if (plan != null)
+                    L.t("Se programa sola a las ", "Auto-sends at ") + hora(horaMs(plan.comidaMs - Avisos.VENTANA_MIN * 60_000L))
+                else L.t("Calienta en ", "Heats in ") + duracion(tr.inicioCalorMs - ahora) + sinConexion
+                anillo.activo = true
+                anillo.ponerProgreso(0.04f)
+                marcarModo(Protocolo.MODO_PROGRAMADO)
+                btnRojo()
+            }
+            else -> {
+                colores(false)
+                val falta = tr.listaMs - ahora
+                val seg = (falta / 1000).toInt()
+                anillo.titulo = if (seg >= 3600) "%d:%02d:%02d".format(seg / 3600, (seg / 60) % 60, seg % 60)
+                    else "%d:%02d".format(seg / 60, seg % 60)
+                anillo.sufijo = ""
+                anillo.subtitulo = L.t("Lista a las ", "Ready at ") + hora(horaMs(tr.listaMs)) + sinConexion
+                anillo.activo = true
+                val total = (tr.listaMs - tr.inicioCalorMs).coerceAtLeast(1L)
+                anillo.ponerProgreso(1f - falta.toFloat() / total)
+                marcarModo(if (tr.modo == Protocolo.MODO_PROGRAMADO) Protocolo.MODO_PROGRAMADO else Protocolo.MODO_CALENTAR)
+                btnRojo()
+            }
+        }
         anillo.invalidate()
         return true
+    }
+
+    private fun btnRojo() {
+        btnDetener.text = L.t("Detener", "Stop")
+        btnDetener.setTextColor(t.rojo)
+        btnDetener.background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.rojo)
+    }
+
+    /** Reloj de la pantalla: cada segundo vuelve a calcular el tiempo que falta */
+    private val tic = object : Runnable {
+        override fun run() {
+            val tr = Avisos.trabajo(this@MainActivity)
+            if (tr != null) {
+                val st = lonchera.ultimoEstado
+                val conectado = lonchera.conexion == Lonchera.Conexion.CONECTADO
+                // con conexión, solo se pinta en vivo mientras la lonchera calienta o espera
+                if (!conectado || st == null || st.estado == Protocolo.Estado.CALENTANDO ||
+                    st.estado == Protocolo.Estado.PROGRAMADO || st.estado == Protocolo.Estado.LISTO ||
+                    (st.estado == Protocolo.Estado.MANTENER && System.currentTimeMillis() >= tr.listaMs)) pintarTrabajo()
+            }
+            anillo.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        anillo.removeCallbacks(tic)
+        anillo.post(tic)
+        Avisos.cuenta(this)
+    }
+
+    override fun onPause() {
+        anillo.removeCallbacks(tic)
+        super.onPause()
     }
 
     /** Si hay un minutero guardado y ya está dentro de las 5 horas, mandarlo ahora */
@@ -399,11 +492,41 @@ class MainActivity : Activity() {
         val p = Avisos.plan(this) ?: return
         if (System.currentTimeMillis() < p.comidaMs - Avisos.VENTANA_MIN * 60_000L) return
         if (System.currentTimeMillis() > p.comidaMs - p.minutos * 60_000L) { Avisos.borrarPlan(this); return }
-        val c = Calendar.getInstance().apply { timeInMillis = p.comidaMs }
         lonchera.sincronizarHora()
-        lonchera.enviar(Protocolo.programado(p.minutos, p.tempC, c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)))
+        lonchera.enviar(Protocolo.programado(p.minutos, p.tempC, horaMs(p.comidaMs)))
         Avisos.borrarPlan(this)
-        Avisos.esperarComida(this, p.comidaMs)
+        Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, p.minutos, p.comidaMs)
+    }
+
+    /** Lo que dice la lonchera corrige el trabajo guardado (también si lo prendieron con los botones de la lonchera) */
+    private fun sincronizarTrabajo(s: Protocolo.Status) {
+        val ahora = System.currentTimeMillis()
+        val tr = Avisos.trabajo(this)
+        val recien = ahora - prefs.getLong("trabajo_guardado", 0L) < 15_000L
+        when (s.estado) {
+            Protocolo.Estado.CALENTANDO -> if (s.minutosRestantes > 0) {
+                val lista = ahora + s.minutosRestantes * 60_000L
+                val total = if (s.minutosProgramados > 0) s.minutosProgramados else s.minutosRestantes
+                if (tr == null) Avisos.iniciarTrabajo(this, Protocolo.MODO_CALENTAR, total, lista)
+                // la lonchera cuenta en minutos: solo se corrige si hay más de 90 segundos de diferencia
+                else if (kotlin.math.abs(tr.listaMs - lista) > 90_000L && !recien) Avisos.esperarComida(this, lista)
+            }
+            Protocolo.Estado.PROGRAMADO -> if (tr == null && s.horaComidaMin > 0) {
+                val c = Calendar.getInstance()
+                val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+                val faltan = (s.horaComidaMin - ahoraMin + 1440) % 1440
+                val lista = ahora - (c.get(Calendar.SECOND) * 1000L + c.get(Calendar.MILLISECOND)) + faltan * 60_000L
+                val min = if (s.minutosProgramados > 0) s.minutosProgramados else 30
+                Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, min, lista)
+            }
+            Protocolo.Estado.LISTO -> {
+                // la lonchera no está haciendo nada pero la app creía que sí: alguien lo detuvo en la lonchera
+                if (tr != null && !recien && Avisos.plan(this) == null && ahora in tr.inicioCalorMs..(tr.listaMs - 120_000L)) {
+                    Avisos.olvidarComida(this)
+                }
+            }
+            else -> {}
+        }
     }
 
     private fun mostrarEstado(s: Protocolo.Status) {
@@ -414,12 +537,16 @@ class MainActivity : Activity() {
             (s.estado == Protocolo.Estado.MANTENER || s.estado == Protocolo.Estado.LISTO)) {
             Avisos.avisarComidaLista(this)
         }
+        sincronizarTrabajo(s)
         anillo.sufijo = ""
+        colores(false)
+        btnRojo()
         txtInfo.text = if (s.cargando) L.t("Conectada · cargando", "Connected · charging") else L.t("Conectada", "Connected")
         mostrarBateria(s.bateria, s.cargando)
 
+        val tr = Avisos.trabajo(this)
         when (s.estado) {
-            Protocolo.Estado.LISTO -> if (!mostrarPlan()) {
+            Protocolo.Estado.LISTO -> if (!pintarTrabajo()) {
                 anillo.titulo = L.t("Lista", "Ready")
                 anillo.subtitulo = L.t("Elige una función", "Choose a function") +
                     (if (s.temperatura > 0) " · " + grados(s.temperaturaC) else "")
@@ -427,27 +554,21 @@ class MainActivity : Activity() {
                 anillo.ponerProgreso(0f)
                 marcarModo(0)
             }
-            Protocolo.Estado.CALENTANDO -> {
+            Protocolo.Estado.CALENTANDO, Protocolo.Estado.PROGRAMADO -> if (!pintarTrabajo()) {
                 anillo.titulo = "${s.minutosRestantes} min"
                 anillo.subtitulo = L.t("Calentando", "Heating") + " · " + grados(s.temperaturaC)
                 anillo.activo = true
-                val total = if (s.minutosProgramados > 0) s.minutosProgramados else prefs.getInt("min_calentar", 30)
-                anillo.ponerProgreso(1f - s.minutosRestantes.toFloat() / total.coerceAtLeast(1))
                 marcarModo(Protocolo.MODO_CALENTAR)
             }
-            Protocolo.Estado.MANTENER -> {
+            Protocolo.Estado.MANTENER -> if (tr != null && System.currentTimeMillis() >= tr.listaMs) {
+                pintarTrabajo()
+                anillo.subtitulo = L.t("Lista · manteniendo caliente", "Ready · keeping warm") + " · " + grados(s.temperaturaC)
+            } else {
                 anillo.titulo = grados(s.temperaturaC)
                 anillo.subtitulo = L.t("Manteniendo caliente", "Keeping warm")
                 anillo.activo = true
                 anillo.ponerProgreso(1f)
                 marcarModo(Protocolo.MODO_MANTENER)
-            }
-            Protocolo.Estado.PROGRAMADO -> {
-                tituloHora(s.horaComidaMin)
-                anillo.subtitulo = L.t("Comida programada", "Meal scheduled")
-                anillo.activo = true
-                anillo.ponerProgreso(0.08f)
-                marcarModo(Protocolo.MODO_PROGRAMADO)
             }
             Protocolo.Estado.PAUSA -> {
                 anillo.titulo = L.t("Pausa", "Paused")
@@ -549,16 +670,20 @@ class MainActivity : Activity() {
 
     private fun mantener() {
         if (!conectada()) return
+        Avisos.borrarPlan(this)
+        Avisos.olvidarComida(this)
         mandar(Protocolo.mantenerCaliente(), L.t("Mantener caliente activado", "Keep warm started"))
     }
 
     private fun detener() {
-        val habiaPlan = Avisos.plan(this) != null
+        val tr = Avisos.trabajo(this)
+        val yaLista = tr != null && System.currentTimeMillis() >= tr.listaMs
         Avisos.borrarPlan(this)
         Avisos.olvidarComida(this)
-        if (lonchera.conexion != Lonchera.Conexion.CONECTADO && habiaPlan) {
-            aviso(L.t("Minutero cancelado", "Timer canceled"))
-            lonchera.ultimoEstado?.let { mostrarEstado(it) } ?: marcarModo(0)
+        btnRojo()
+        if (lonchera.conexion != Lonchera.Conexion.CONECTADO) {
+            aviso(if (yaLista) L.t("Buen provecho", "Enjoy your meal") else L.t("Cancelado en la app. Conecta la lonchera para detenerla.", "Canceled in the app. Connect the lunch box to stop it."))
+            mostrarConexion(lonchera.conexion)
             return
         }
         mandar(Protocolo.parar(), L.t("Detenido", "Stopped"))
@@ -621,7 +746,7 @@ class MainActivity : Activity() {
             h.cerrar()
             pedirNotificaciones()
             Avisos.borrarPlan(this)
-            Avisos.esperarComida(this, System.currentTimeMillis() + minutos.value * 60_000L)
+            Avisos.iniciarTrabajo(this, Protocolo.MODO_CALENTAR, minutos.value, System.currentTimeMillis() + minutos.value * 60_000L)
             mandar(Protocolo.calentar(minutos.value, temp.value), L.t("Calentando", "Heating"))
         }
         h.mostrar()
@@ -657,7 +782,7 @@ class MainActivity : Activity() {
             if (faltan <= Protocolo.MAX_PROGRAMADO_MIN) {
                 // la lonchera lo acepta directo
                 Avisos.borrarPlan(this)
-                Avisos.esperarComida(this, comidaMs)
+                Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, minutos.value, comidaMs)
                 lonchera.sincronizarHora()
                 mandar(Protocolo.programado(minutos.value, temp.value, comida),
                     L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
@@ -665,7 +790,7 @@ class MainActivity : Activity() {
                 // más de 5 horas: la app lo guarda y se lo manda sola a la lonchera más tarde
                 Avisos.guardarPlan(this, Avisos.Plan(comidaMs, minutos.value, temp.value))
                 aviso(L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
-                mostrarPlan()
+                pintarTrabajo()
             }
         }
         h.mostrar()
@@ -942,7 +1067,7 @@ class MainActivity : Activity() {
             derecha = h.interruptor("12 h", "24 h", formato24) { es24 ->
                 prefs.edit().putBoolean("formato24", es24).apply()
                 val st = lonchera.ultimoEstado
-                if (st != null) mostrarEstado(st) else mostrarPlan()
+                if (st != null) mostrarEstado(st) else pintarTrabajo()
             })
         h.fila(R.drawable.ic_sincronizar, L.t("Sincronizar la hora", "Sync the time"),
             L.t("Pone en la lonchera la hora del teléfono", "Sets the phone's time on the lunch box"), Color.parseColor("#3D8BFF")) {

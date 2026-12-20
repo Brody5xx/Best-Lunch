@@ -101,7 +101,7 @@ class ServicioEnvio : Service() {
         terminado = true
         val plan = Avisos.plan(this)
         Avisos.borrarPlan(this)
-        if (plan != null) Avisos.esperarComida(this, plan.comidaMs)
+        if (plan != null) Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, plan.minutos, plan.comidaMs)
         terminar()
     }
 
