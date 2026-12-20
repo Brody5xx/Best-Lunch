@@ -1,0 +1,726 @@
+package com.luisell.bestlunch
+
+import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.app.AlertDialog
+import android.bluetooth.BluetoothAdapter
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.NumberPicker
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.TimePicker
+import android.widget.Toast
+import java.util.Calendar
+
+class MainActivity : Activity() {
+
+    private lateinit var t: Tema
+    private lateinit var prefs: SharedPreferences
+    private lateinit var lonchera: Lonchera
+
+    private lateinit var punto: View
+    private lateinit var txtNombre: TextView
+    private lateinit var txtInfo: TextView
+    private lateinit var btnConectar: TextView
+    private lateinit var btnEncender: ImageView
+    private lateinit var anillo: Anillo
+    private lateinit var btnDetener: TextView
+    private val tarjetas = HashMap<Int, LinearLayout>()
+
+    private var pulso: ObjectAnimator? = null
+    private var modoActivo = -1
+    private val registro = ArrayList<String>()
+    private var luegoDePermisos: (() -> Unit)? = null
+    private var listaBusqueda: LinearLayout? = null
+    private val vistos = HashSet<String>()
+
+    private val fahrenheit get() = prefs.getBoolean("fahrenheit", false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        t = Tema(this)
+        prefs = getSharedPreferences("best_lunch", Context.MODE_PRIVATE)
+        lonchera = Lonchera(this)
+        lonchera.fahrenheit = fahrenheit
+        setContentView(construir())
+
+        lonchera.alCambiarConexion = { mostrarConexion(it) }
+        lonchera.alRecibirEstado = { mostrarEstado(it) }
+        lonchera.alRegistro = { anotar(it) }
+        lonchera.alEncontrar = { agregarEncontrado(it) }
+
+        mostrarConexion(Lonchera.Conexion.DESCONECTADO)
+        val dir = prefs.getString("direccion", null)
+        if (dir != null && tienePermisos() && lonchera.bluetoothEncendido) lonchera.conectar(dir)
+    }
+
+    override fun onDestroy() {
+        lonchera.cerrar()
+        super.onDestroy()
+    }
+
+    // ================= Pantalla =================
+
+    private fun construir(): View {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; setBackgroundColor(t.fondo) }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(28), dp(22), dp(32))
+        }
+        scroll.addView(col)
+
+        // --- Encabezado ---
+        val cab = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val titulos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titulos.addView(TextView(this).apply {
+            text = "Best-Lunch"
+            textSize = 32f
+            setTextColor(t.texto)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+        })
+        titulos.addView(TextView(this).apply {
+            text = L.t("Tu comida caliente, a tiempo", "Your hot meal, right on time")
+            textSize = 15f
+            setTextColor(t.suave)
+        })
+        cab.addView(titulos, LinearLayout.LayoutParams(0, -2, 1f))
+        cab.addView(iconoBoton(R.drawable.ic_ajustes) { ajustes() })
+        col.addView(cab)
+
+        // --- Tarjeta de la lonchera ---
+        val tarjeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = redondo(t.tarjeta, dp(24).toFloat(), dp(1), t.borde)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            elevation = dp(2).toFloat()
+        }
+        val fila = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        punto = View(this).apply { background = redondo(t.gris, dp(8).toFloat()) }
+        fila.addView(punto, LinearLayout.LayoutParams(dp(14), dp(14)).apply { rightMargin = dp(12) })
+        txtNombre = TextView(this).apply {
+            text = prefs.getString("nombre", null) ?: L.t("Mi lonchera", "My lunch box")
+            textSize = 20f
+            setTextColor(t.texto)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            maxLines = 1
+        }
+        fila.addView(txtNombre, LinearLayout.LayoutParams(0, -2, 1f))
+        fila.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_lapiz)
+            imageTintList = ColorStateList.valueOf(t.suave)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener { renombrar() }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        btnEncender = ImageView(this).apply {
+            setImageResource(R.drawable.ic_encender)
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            background = redondo(t.anilloFondo, dp(20).toFloat())
+            imageTintList = ColorStateList.valueOf(t.suave)
+            setOnClickListener { encenderApagar() }
+            rebote()
+        }
+        fila.addView(btnEncender, LinearLayout.LayoutParams(dp(42), dp(42)).apply { leftMargin = dp(4) })
+        tarjeta.addView(fila)
+        txtInfo = TextView(this).apply {
+            textSize = 14f
+            setTextColor(t.suave)
+            setPadding(dp(26), dp(4), 0, dp(12))
+        }
+        tarjeta.addView(txtInfo)
+        btnConectar = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setOnClickListener { botonConectar() }
+            rebote()
+        }
+        tarjeta.addView(btnConectar, LinearLayout.LayoutParams(-1, -2))
+        col.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(22) })
+
+        // --- Anillo ---
+        anillo = Anillo(this).apply {
+            colorFondo = t.anilloFondo
+            colorTexto = t.texto
+            colorSuave = t.suave
+        }
+        col.addView(anillo, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(26) })
+
+        // --- Funciones ---
+        val funciones = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        funciones.addView(tarjetaModo(Protocolo.MODO_MANTENER, R.drawable.ic_vapor, L.t("Mantener caliente", "Keep warm")) { mantener() },
+            LinearLayout.LayoutParams(0, dp(150), 1f).apply { rightMargin = dp(6) })
+        funciones.addView(tarjetaModo(Protocolo.MODO_CALENTAR, R.drawable.ic_fuego, L.t("Calentar", "Heat")) { dialogoCalentar() },
+            LinearLayout.LayoutParams(0, dp(150), 1f).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        funciones.addView(tarjetaModo(Protocolo.MODO_PROGRAMADO, R.drawable.ic_reloj, L.t("Minutero", "Timer")) { dialogoProgramar() },
+            LinearLayout.LayoutParams(0, dp(150), 1f).apply { leftMargin = dp(6) })
+        col.addView(funciones, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(26) })
+
+        btnDetener = TextView(this).apply {
+            text = L.t("Detener", "Stop")
+            gravity = Gravity.CENTER
+            textSize = 17f
+            setTextColor(t.rojo)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.rojo)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            visibility = View.GONE
+            setOnClickListener { detener() }
+            rebote()
+        }
+        col.addView(btnDetener, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+
+        // entrada animada de todo
+        for (i in 0 until col.childCount) col.getChildAt(i).entrar(80L * i)
+        return scroll
+    }
+
+    private fun iconoBoton(icono: Int, accion: () -> Unit) = ImageView(this).apply {
+        setImageResource(icono)
+        imageTintList = ColorStateList.valueOf(t.texto)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        background = redondo(t.tarjeta, dp(24).toFloat(), dp(1), t.borde)
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        setOnClickListener {
+            it.animate().rotationBy(90f).setDuration(350).start()
+            accion()
+        }
+    }
+
+    private fun tarjetaModo(modo: Int, icono: Int, nombre: String, accion: () -> Unit): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                accion()
+            }
+            rebote()
+        }
+        c.addView(ImageView(this).apply { setImageResource(icono); tag = "icono" }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        c.addView(TextView(this).apply {
+            text = nombre
+            tag = "texto"
+            gravity = Gravity.CENTER
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(0, dp(10), 0, 0)
+        })
+        tarjetas[modo] = c
+        pintarTarjeta(modo, false)
+        return c
+    }
+
+    private fun pintarTarjeta(modo: Int, activa: Boolean) {
+        val c = tarjetas[modo] ?: return
+        val radio = dp(75).toFloat()
+        c.background = if (activa) degradado(t.naranjaClaro, t.naranja, radio) else redondo(t.tarjeta, radio, dp(2), t.borde)
+        c.elevation = if (activa) dp(6).toFloat() else 0f
+        val color = if (activa) android.graphics.Color.WHITE else t.suave
+        (c.findViewWithTag<ImageView>("icono")).imageTintList = ColorStateList.valueOf(color)
+        (c.findViewWithTag<TextView>("texto")).setTextColor(if (activa) android.graphics.Color.WHITE else t.texto)
+    }
+
+    private fun marcarModo(modo: Int) {
+        if (modo == modoActivo) return
+        modoActivo = modo
+        for (m in tarjetas.keys) pintarTarjeta(m, m == modo)
+        tarjetas[modo]?.let { it.animate().scaleX(1.06f).scaleY(1.06f).setDuration(150).withEndAction { it.animate().scaleX(1f).scaleY(1f).setDuration(200).start() }.start() }
+        val activo = modo > 0
+        if (activo && btnDetener.visibility != View.VISIBLE) {
+            btnDetener.visibility = View.VISIBLE
+            btnDetener.alpha = 0f
+            btnDetener.translationY = dp(20).toFloat()
+            btnDetener.animate().alpha(1f).translationY(0f).setDuration(300).start()
+        } else if (!activo && btnDetener.visibility == View.VISIBLE) {
+            btnDetener.animate().alpha(0f).setDuration(200).withEndAction { btnDetener.visibility = View.GONE }.start()
+        }
+    }
+
+    // ================= Estado =================
+
+    private fun mostrarConexion(c: Lonchera.Conexion) {
+        val (color, info) = when (c) {
+            Lonchera.Conexion.CONECTADO -> t.verde to L.t("Conectada", "Connected")
+            Lonchera.Conexion.CONECTANDO -> t.naranjaClaro to L.t("Conectando...", "Connecting...")
+            Lonchera.Conexion.BUSCANDO -> t.naranjaClaro to L.t("Buscando...", "Searching...")
+            Lonchera.Conexion.DESCONECTADO -> t.gris to L.t("Sin conexión", "Not connected")
+        }
+        punto.background = redondo(color, dp(8).toFloat())
+        pulso?.cancel()
+        punto.scaleX = 1f; punto.scaleY = 1f
+        if (c == Lonchera.Conexion.CONECTANDO || c == Lonchera.Conexion.BUSCANDO || c == Lonchera.Conexion.CONECTADO) {
+            pulso = ObjectAnimator.ofFloat(punto, View.ALPHA, 1f, 0.35f).apply {
+                duration = if (c == Lonchera.Conexion.CONECTADO) 1400 else 600
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                start()
+            }
+        } else punto.alpha = 1f
+
+        val conectado = c == Lonchera.Conexion.CONECTADO
+        btnConectar.text = if (conectado) L.t("Desconectar", "Disconnect") else L.t("Conectar lonchera", "Connect lunch box")
+        btnConectar.background = if (conectado) redondo(t.tarjeta, dp(26).toFloat(), dp(2), t.borde) else degradado(t.naranjaClaro, t.naranja, dp(26).toFloat())
+        btnConectar.setTextColor(if (conectado) t.texto else android.graphics.Color.WHITE)
+        btnEncender.imageTintList = ColorStateList.valueOf(if (conectado) t.naranja else t.suave)
+        for (v in tarjetas.values) v.animate().alpha(if (conectado) 1f else 0.55f).setDuration(250).start()
+
+        if (!conectado) {
+            txtInfo.text = info
+            anillo.titulo = "--"
+            anillo.subtitulo = info
+            anillo.activo = false
+            anillo.ponerProgreso(0f)
+            marcarModo(0)
+        } else {
+            val st = lonchera.ultimoEstado
+            if (st != null) mostrarEstado(st) else txtInfo.text = info
+        }
+    }
+
+    private fun grados(c: Int) = if (fahrenheit) "${c * 9 / 5 + 32}°F" else "$c°C"
+
+    private fun hora(min: Int): String {
+        val h = (min / 60) % 24
+        val m = min % 60
+        return "%d:%02d".format(h, m)
+    }
+
+    private fun mostrarEstado(s: Protocolo.Status) {
+        val bat = if (s.bateria in 1..100) L.t("Batería ${s.bateria}%", "Battery ${s.bateria}%") else ""
+        val carga = if (s.cargando) L.t(" · cargando", " · charging") else ""
+        txtInfo.text = L.t("Conectada", "Connected") + (if (bat.isNotEmpty()) " · $bat" else "") + carga
+
+        when (s.estado) {
+            Protocolo.Estado.LISTO -> {
+                anillo.titulo = L.t("Lista", "Ready")
+                anillo.subtitulo = L.t("Elige una función", "Choose a function")
+                anillo.activo = false
+                anillo.ponerProgreso(0f)
+                marcarModo(0)
+            }
+            Protocolo.Estado.CALENTANDO -> {
+                anillo.titulo = "${s.minutosRestantes} min"
+                anillo.subtitulo = L.t("Calentando", "Heating") + " · " + grados(s.temperatura)
+                anillo.activo = true
+                val total = if (s.minutosProgramados > 0) s.minutosProgramados else prefs.getInt("min_calentar", 30)
+                anillo.ponerProgreso(1f - s.minutosRestantes.toFloat() / total.coerceAtLeast(1))
+                marcarModo(Protocolo.MODO_CALENTAR)
+            }
+            Protocolo.Estado.MANTENER -> {
+                anillo.titulo = grados(s.temperatura)
+                anillo.subtitulo = L.t("Manteniendo caliente", "Keeping warm")
+                anillo.activo = true
+                anillo.ponerProgreso(1f)
+                marcarModo(Protocolo.MODO_MANTENER)
+            }
+            Protocolo.Estado.PROGRAMADO -> {
+                anillo.titulo = hora(s.horaComidaMin)
+                anillo.subtitulo = L.t("Comida programada", "Meal scheduled")
+                anillo.activo = true
+                anillo.ponerProgreso(0.08f)
+                marcarModo(Protocolo.MODO_PROGRAMADO)
+            }
+            Protocolo.Estado.PAUSA -> {
+                anillo.titulo = L.t("Pausa", "Paused")
+                anillo.subtitulo = L.t("Código", "Code") + " ${s.codigo}"
+                anillo.activo = false
+            }
+            Protocolo.Estado.FALLA -> {
+                anillo.titulo = L.t("Revisar", "Check")
+                anillo.subtitulo = L.t("La lonchera reporta una falla", "The lunch box reports a fault")
+                anillo.activo = false
+                marcarModo(0)
+            }
+            Protocolo.Estado.DESCONOCIDO -> {
+                anillo.titulo = "?"
+                anillo.subtitulo = L.t("Estado", "State") + " ${s.codigo}"
+                anillo.activo = false
+            }
+        }
+        anillo.invalidate()
+    }
+
+    private fun anotar(linea: String) {
+        val c = Calendar.getInstance()
+        registro.add("%02d:%02d:%02d  %s".format(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), c.get(Calendar.SECOND), linea))
+        if (registro.size > 300) registro.removeAt(0)
+    }
+
+    // ================= Acciones =================
+
+    private fun aviso(texto: String) = Toast.makeText(this, texto, Toast.LENGTH_SHORT).show()
+
+    private fun mandar(b: ByteArray, okTexto: String) {
+        if (lonchera.conexion != Lonchera.Conexion.CONECTADO || !lonchera.enviar(b)) {
+            aviso(L.t("Primero conecta la lonchera", "Connect the lunch box first"))
+            return
+        }
+        aviso(okTexto)
+        // pedir el estado enseguida para ver el cambio
+        anillo.postDelayed({ lonchera.enviar(Protocolo.pedirEstado()) }, 600)
+    }
+
+    private fun conectada(): Boolean {
+        if (lonchera.conexion == Lonchera.Conexion.CONECTADO) return true
+        aviso(L.t("Primero conecta la lonchera", "Connect the lunch box first"))
+        return false
+    }
+
+    private fun mantener() {
+        if (!conectada()) return
+        mandar(Protocolo.mantenerCaliente(), L.t("Mantener caliente activado", "Keep warm started"))
+    }
+
+    private fun detener() {
+        mandar(Protocolo.parar(), L.t("Detenido", "Stopped"))
+    }
+
+    private fun encenderApagar() {
+        if (!conectada()) return
+        val apagada = lonchera.ultimoEstado == null
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Lonchera", "Lunch box"))
+            .setItems(arrayOf(L.t("Encender", "Turn on"), L.t("Apagar", "Turn off"))) { _, i ->
+                if (i == 0) mandar(Protocolo.encender(), L.t("Encendida", "Turned on"))
+                else mandar(Protocolo.apagar(), L.t("Apagada", "Turned off"))
+            }
+            .show()
+        if (apagada) lonchera.enviar(Protocolo.pedirEstado())
+    }
+
+    private fun selector(min: Int, max: Int, valor: Int, formato: (Int) -> String): NumberPicker =
+        NumberPicker(this).apply {
+            minValue = min
+            maxValue = max
+            value = valor.coerceIn(min, max)
+            wrapSelectorWheel = false
+            setFormatter { formato(it) }
+            descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
+        }
+
+    private fun etiqueta(texto: String) = TextView(this).apply {
+        text = texto
+        textSize = 14f
+        setTextColor(t.suave)
+        gravity = Gravity.CENTER
+    }
+
+    private fun columna(titulo: String, v: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(etiqueta(titulo))
+        addView(v)
+    }
+
+    private fun dialogoCalentar() {
+        if (!conectada()) return
+        val minutos = selector(Protocolo.MIN_CALENTAR, Protocolo.MAX_CALENTAR, prefs.getInt("min_calentar", 30)) { "$it min" }
+        val temp = selector(Protocolo.TEMP_MIN_C, Protocolo.TEMP_MAX_C, prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C)) { grados(it) }
+        val fila = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), 0)
+            addView(columna(L.t("Tiempo", "Time"), minutos), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(columna(L.t("Temperatura", "Temperature"), temp), LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Calentar", "Heat"))
+            .setView(fila)
+            .setNegativeButton(L.t("Cancelar", "Cancel"), null)
+            .setPositiveButton(L.t("Empezar", "Start")) { _, _ ->
+                prefs.edit().putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
+                mandar(Protocolo.calentar(minutos.value, temp.value), L.t("Calentando", "Heating"))
+            }
+            .show()
+    }
+
+    private fun dialogoProgramar() {
+        if (!conectada()) return
+        val ahora = Calendar.getInstance()
+        val guardada = prefs.getInt("hora_comida", ahora.get(Calendar.HOUR_OF_DAY) * 60 + ahora.get(Calendar.MINUTE) + 90)
+        val reloj = TimePicker(this).apply {
+            setIs24HourView(android.text.format.DateFormat.is24HourFormat(this@MainActivity))
+            hour = (guardada / 60) % 24
+            minute = guardada % 60
+        }
+        val minutos = selector(Protocolo.MIN_CALENTAR, Protocolo.MAX_CALENTAR, prefs.getInt("min_calentar", 30)) { "$it min" }
+        val temp = selector(Protocolo.TEMP_MIN_C, Protocolo.TEMP_MAX_C, prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C)) { grados(it) }
+        val cont = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), 0)
+            addView(etiqueta(L.t("Hora de comer", "Meal time")))
+            addView(reloj)
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(columna(L.t("Calentar", "Heat for"), minutos), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(columna(L.t("Temperatura", "Temperature"), temp), LinearLayout.LayoutParams(0, -2, 1f))
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Minutero", "Timer"))
+            .setView(ScrollView(this).apply { addView(cont) })
+            .setNegativeButton(L.t("Cancelar", "Cancel"), null)
+            .setPositiveButton(L.t("Programar", "Schedule")) { _, _ ->
+                val c = Calendar.getInstance()
+                val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+                val comida = reloj.hour * 60 + reloj.minute
+                val faltan = (comida - ahoraMin + 1440) % 1440
+                when {
+                    faltan < minutos.value -> aviso(L.t("No da tiempo de calentar antes de esa hora", "Not enough time to heat before then"))
+                    faltan > Protocolo.MAX_PROGRAMADO_MIN -> aviso(L.t("La hora de comer debe ser dentro de 5 horas", "Meal time must be within 5 hours"))
+                    else -> {
+                        prefs.edit().putInt("hora_comida", comida).putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
+                        lonchera.sincronizarHora()
+                        mandar(Protocolo.programado(minutos.value, temp.value, comida),
+                            L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun renombrar() {
+        val campo = EditText(this).apply {
+            setText(txtNombre.text)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSelection(text.length)
+        }
+        val marco = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(campo) }
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Nombre de la lonchera", "Lunch box name"))
+            .setView(marco)
+            .setNegativeButton(L.t("Cancelar", "Cancel"), null)
+            .setPositiveButton(L.t("Guardar", "Save")) { _, _ ->
+                val n = campo.text.toString().trim()
+                if (n.isNotEmpty()) {
+                    prefs.edit().putString("nombre", n).apply()
+                    txtNombre.animate().alpha(0f).setDuration(120).withEndAction {
+                        txtNombre.text = n
+                        txtNombre.animate().alpha(1f).setDuration(200).start()
+                    }.start()
+                }
+            }
+            .show()
+    }
+
+    // ================= Conectar =================
+
+    private fun permisosNecesarios(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    private fun tienePermisos() = permisosNecesarios().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    private fun conPermisos(luego: () -> Unit) {
+        if (tienePermisos()) { luego(); return }
+        luegoDePermisos = luego
+        requestPermissions(permisosNecesarios(), 10)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 10) {
+            if (tienePermisos()) luegoDePermisos?.invoke()
+            else aviso(L.t("Sin el permiso de Bluetooth no se puede conectar", "Bluetooth permission is needed to connect"))
+            luegoDePermisos = null
+        }
+    }
+
+    @Deprecated("Activity clásica")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 11 && lonchera.bluetoothEncendido) botonConectar()
+    }
+
+    private fun botonConectar() {
+        if (lonchera.conexion == Lonchera.Conexion.CONECTADO || lonchera.conexion == Lonchera.Conexion.CONECTANDO) {
+            lonchera.desconectar()
+            return
+        }
+        conPermisos {
+            if (!lonchera.bluetoothEncendido) {
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 11)
+                } catch (_: Exception) {
+                    aviso(L.t("Enciende el Bluetooth", "Turn on Bluetooth"))
+                }
+                return@conPermisos
+            }
+            dialogoBuscar()
+        }
+    }
+
+    private fun dialogoBuscar() {
+        vistos.clear()
+        val lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(8)) }
+        listaBusqueda = lista
+        val buscandoTxt = TextView(this).apply {
+            text = L.t("Buscando loncheras cerca...\nMantén la lonchera encendida y a menos de 1 metro.",
+                "Looking for lunch boxes nearby...\nKeep it powered on and within 1 meter (3 ft).")
+            textSize = 14f
+            setTextColor(t.suave)
+            setPadding(dp(8), dp(4), dp(8), dp(12))
+        }
+        ObjectAnimator.ofFloat(buscandoTxt, View.ALPHA, 1f, 0.4f).apply {
+            duration = 800; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start()
+        }
+        val cont = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(buscandoTxt)
+            addView(lista)
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle(L.t("Conectar lonchera", "Connect lunch box"))
+            .setView(ScrollView(this).apply { addView(cont) })
+            .setNegativeButton(L.t("Cerrar", "Close"), null)
+            .create()
+        d.setOnDismissListener { lonchera.pararBusqueda(); listaBusqueda = null }
+        lista.tag = d
+        d.show()
+        lonchera.buscar()
+    }
+
+    private fun agregarEncontrado(e: Lonchera.Encontrado) {
+        val lista = listaBusqueda ?: return
+        val dir = e.device.address
+        if (!vistos.add(dir)) return
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = if (e.esLonchera) degradado(t.naranjaClaro, t.naranja, dp(18).toFloat()) else redondo(t.anilloFondo, dp(18).toFloat())
+            setOnClickListener {
+                prefs.edit().putString("direccion", dir).apply()
+                if (prefs.getString("nombre", null) == null && e.esLonchera) {
+                    // nombre genérico (no se usa el nombre de la marca)
+                    txtNombre.text = L.t("Mi lonchera", "My lunch box")
+                }
+                (lista.tag as? AlertDialog)?.dismiss()
+                lonchera.conectar(dir)
+            }
+            rebote()
+        }
+        val textos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val blanco = android.graphics.Color.WHITE
+        textos.addView(TextView(this).apply {
+            text = if (e.esLonchera) L.t("Lonchera", "Lunch box") else e.nombre
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(if (e.esLonchera) blanco else t.texto)
+        })
+        textos.addView(TextView(this).apply {
+            text = if (e.esLonchera) "${e.nombre} · $dir" else dir
+            textSize = 12f
+            setTextColor(if (e.esLonchera) blanco else t.suave)
+        })
+        item.addView(textos, LinearLayout.LayoutParams(0, -2, 1f))
+        item.addView(TextView(this).apply {
+            text = when {
+                e.senal > -60 -> L.t("Muy cerca", "Very close")
+                e.senal > -80 -> L.t("Cerca", "Close")
+                else -> L.t("Lejos", "Far")
+            }
+            textSize = 12f
+            setTextColor(if (e.esLonchera) blanco else t.suave)
+        })
+        val lp = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        if (e.esLonchera) lista.addView(item, 0, lp) else lista.addView(item, lp)
+        item.entrar(0)
+    }
+
+    // ================= Ajustes =================
+
+    private fun ajustes() {
+        val unidad = if (fahrenheit) "°F" else "°C"
+        val opciones = arrayOf(
+            L.t("Unidad de temperatura: ", "Temperature unit: ") + unidad,
+            L.t("Sincronizar la hora", "Sync the time"),
+            L.t("Diagnóstico (lo que dice la lonchera)", "Diagnostics (what the lunch box says)"),
+            L.t("Olvidar esta lonchera", "Forget this lunch box"),
+            L.t("Acerca de", "About")
+        )
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Ajustes", "Settings"))
+            .setItems(opciones) { _, i ->
+                when (i) {
+                    0 -> {
+                        val f = !fahrenheit
+                        prefs.edit().putBoolean("fahrenheit", f).apply()
+                        lonchera.fahrenheit = f
+                        if (lonchera.conexion == Lonchera.Conexion.CONECTADO) lonchera.sincronizarHora()
+                        lonchera.ultimoEstado?.let { mostrarEstado(it) }
+                        aviso(L.t("Unidad cambiada a ", "Unit changed to ") + if (f) "°F" else "°C")
+                    }
+                    1 -> if (conectada()) { lonchera.sincronizarHora(); aviso(L.t("Hora sincronizada", "Time synced")) }
+                    2 -> diagnostico()
+                    3 -> {
+                        lonchera.desconectar()
+                        prefs.edit().remove("direccion").remove("nombre").apply()
+                        txtNombre.text = L.t("Mi lonchera", "My lunch box")
+                        aviso(L.t("Lonchera olvidada", "Lunch box forgotten"))
+                    }
+                    4 -> acercaDe()
+                }
+            }
+            .show()
+    }
+
+    private fun diagnostico() {
+        val txt = TextView(this).apply {
+            text = if (registro.isEmpty()) L.t("Todavía no hay mensajes.", "No messages yet.") else registro.joinToString("\n")
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(t.texto)
+            setTextIsSelectable(true)
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val sc = ScrollView(this).apply { addView(txt) }
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Diagnóstico", "Diagnostics"))
+            .setView(sc)
+            .setNegativeButton(L.t("Cerrar", "Close"), null)
+            .setPositiveButton(L.t("Copiar", "Copy")) { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Best-Lunch", registro.joinToString("\n")))
+                aviso(L.t("Copiado", "Copied"))
+            }
+            .show()
+        sc.post { sc.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun acercaDe() {
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
+        AlertDialog.Builder(this)
+            .setTitle("Best-Lunch")
+            .setMessage(L.t("Versión ", "Version ") + version + "\n\n" +
+                L.t("Desarrollador: ", "Developer: ") + "Luisell Peña Rodríguez\n\n" +
+                L.t("Controla tu lonchera eléctrica por Bluetooth: mantener caliente, calentar y programar la hora de comer.",
+                    "Control your electric lunch box over Bluetooth: keep warm, heat and schedule your meal time."))
+            .setPositiveButton("OK", null)
+            .show()
+    }
+}
+

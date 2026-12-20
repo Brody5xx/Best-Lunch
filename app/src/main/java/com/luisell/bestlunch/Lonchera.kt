@@ -1,0 +1,287 @@
+package com.luisell.bestlunch
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelUuid
+import java.util.Calendar
+import java.util.UUID
+
+/** Todo lo de Bluetooth: buscar, conectar, mandar comandos y recibir el estado */
+@SuppressLint("MissingPermission")
+class Lonchera(private val ctx: Context) {
+
+    companion object {
+        val SERVICIO: UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
+        val NOTIFICA: UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
+        val ESCRIBE: UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")
+        val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        const val LATIDO_MS = 3000L
+    }
+
+    enum class Conexion { DESCONECTADO, BUSCANDO, CONECTANDO, CONECTADO }
+
+    data class Encontrado(val device: BluetoothDevice, val nombre: String, val senal: Int, val esLonchera: Boolean)
+
+    var alCambiarConexion: ((Conexion) -> Unit)? = null
+    var alRecibirEstado: ((Protocolo.Status) -> Unit)? = null
+    var alEncontrar: ((Encontrado) -> Unit)? = null
+    var alRegistro: ((String) -> Unit)? = null
+
+    var conexion = Conexion.DESCONECTADO
+        private set
+    var fahrenheit = false
+    var ultimoEstado: Protocolo.Status? = null
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+    private val adapter: BluetoothAdapter? =
+        (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    private var gatt: BluetoothGatt? = null
+    private var chEscribe: BluetoothGattCharacteristic? = null
+    private val cola = ArrayDeque<ByteArray>()
+    private var escribiendo = false
+    private var turno = 0
+    private var buscando = false
+    private var quiereConectado = false
+    private var direccion: String? = null
+    private var intentos = 0
+
+    val bluetoothEncendido get() = adapter?.isEnabled == true
+
+    private fun cambiar(c: Conexion) {
+        conexion = c
+        main.post { alCambiarConexion?.invoke(c) }
+    }
+
+    private fun log(t: String) = main.post { alRegistro?.invoke(t) }
+
+    // ---------- Buscar ----------
+
+    private val scanCb = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, r: ScanResult) {
+            val nombre = r.scanRecord?.deviceName ?: r.device.name ?: return
+            val uuids = r.scanRecord?.serviceUuids ?: emptyList()
+            val esLonchera = uuids.contains(ParcelUuid(SERVICIO)) ||
+                nombre.startsWith("QIMI", ignoreCase = true) ||
+                nombre.contains("lunch", ignoreCase = true)
+            main.post { alEncontrar?.invoke(Encontrado(r.device, nombre, r.rssi, esLonchera)) }
+        }
+    }
+
+    fun buscar() {
+        val sc = adapter?.bluetoothLeScanner ?: return
+        if (buscando) return
+        buscando = true
+        if (conexion == Conexion.DESCONECTADO) cambiar(Conexion.BUSCANDO)
+        val ajustes = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        try { sc.startScan(null, ajustes, scanCb) } catch (_: Exception) { buscando = false }
+        main.postDelayed({ pararBusqueda() }, 15000)
+    }
+
+    fun pararBusqueda() {
+        if (!buscando) return
+        buscando = false
+        try { adapter?.bluetoothLeScanner?.stopScan(scanCb) } catch (_: Exception) {}
+        if (conexion == Conexion.BUSCANDO) cambiar(Conexion.DESCONECTADO)
+    }
+
+    // ---------- Conectar ----------
+
+    fun conectar(dir: String) {
+        pararBusqueda()
+        val dev = try { adapter?.getRemoteDevice(dir) } catch (_: Exception) { null } ?: return
+        direccion = dir
+        quiereConectado = true
+        intentos = 0
+        abrir(dev)
+    }
+
+    private fun abrir(dev: BluetoothDevice) {
+        cerrarGatt()
+        cambiar(Conexion.CONECTANDO)
+        log("Conectando a ${dev.address}")
+        gatt = if (Build.VERSION.SDK_INT >= 23)
+            dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE)
+        else dev.connectGatt(ctx, false, gattCb)
+    }
+
+    fun desconectar() {
+        quiereConectado = false
+        main.removeCallbacks(latido)
+        cerrarGatt()
+        cambiar(Conexion.DESCONECTADO)
+    }
+
+    private fun cerrarGatt() {
+        try { gatt?.disconnect() } catch (_: Exception) {}
+        try { gatt?.close() } catch (_: Exception) {}
+        gatt = null
+        chEscribe = null
+        synchronized(cola) { cola.clear(); escribiendo = false }
+    }
+
+    private fun reintentar() {
+        val dir = direccion ?: return
+        if (!quiereConectado) return
+        intentos++
+        val espera = (2000L * intentos).coerceAtMost(15000L)
+        log("Reintentando en ${espera / 1000} s")
+        main.postDelayed({
+            if (quiereConectado && conexion != Conexion.CONECTADO) {
+                val dev = try { adapter?.getRemoteDevice(dir) } catch (_: Exception) { null }
+                if (dev != null) abrir(dev)
+            }
+        }, espera)
+    }
+
+    private val gattCb = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g != gatt) return
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                log("Conectado, buscando servicios")
+                main.postDelayed({ try { g.discoverServices() } catch (_: Exception) {} }, 300)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                log("Desconectado (código $status)")
+                main.removeCallbacks(latido)
+                cerrarGatt()
+                cambiar(Conexion.DESCONECTADO)
+                reintentar()
+            }
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            val s = g.getService(SERVICIO)
+            val w = s?.getCharacteristic(ESCRIBE)
+            val n = s?.getCharacteristic(NOTIFICA)
+            if (w == null || n == null) {
+                log("No se encontró el servicio FFF0")
+                desconectar()
+                return
+            }
+            chEscribe = w
+            g.setCharacteristicNotification(n, true)
+            val d = n.getDescriptor(CCCD)
+            if (d != null) {
+                if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                else {
+                    @Suppress("DEPRECATION")
+                    d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    @Suppress("DEPRECATION")
+                    g.writeDescriptor(d)
+                }
+            } else listo()
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            listo()
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            synchronized(cola) { escribiendo = false }
+            main.post { siguiente() }
+        }
+
+        @Deprecated("Android 12 y anteriores")
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION")
+            recibido(c.value ?: return)
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            recibido(value)
+        }
+    }
+
+    private fun listo() {
+        intentos = 0
+        cambiar(Conexion.CONECTADO)
+        log("Notificaciones activas")
+        enviar(Protocolo.pedirUuid)
+        sincronizarHora()
+        enviar(Protocolo.pedirEstado())
+        main.removeCallbacks(latido)
+        main.postDelayed(latido, LATIDO_MS)
+    }
+
+    private val latido = object : Runnable {
+        override fun run() {
+            if (conexion == Conexion.CONECTADO) {
+                enviar(Protocolo.pedirEstado())
+                main.postDelayed(this, LATIDO_MS)
+            }
+        }
+    }
+
+    private fun recibido(v: ByteArray) {
+        log("<- " + Protocolo.hex(v))
+        val st = Protocolo.leer(v) ?: return
+        ultimoEstado = st
+        main.post { alRecibirEstado?.invoke(st) }
+    }
+
+    // ---------- Enviar ----------
+
+    fun sincronizarHora() = enviar(Protocolo.sincronizarHora(Calendar.getInstance(), fahrenheit))
+
+    /** Devuelve false si no está conectada */
+    fun enviar(b: ByteArray): Boolean {
+        if (chEscribe == null) return false
+        synchronized(cola) { cola.addLast(b) }
+        main.post { siguiente() }
+        return true
+    }
+
+    private fun siguiente() {
+        val g = gatt ?: return
+        val c = chEscribe ?: return
+        val b: ByteArray
+        synchronized(cola) {
+            if (escribiendo || cola.isEmpty()) return
+            b = cola.removeFirst()
+            escribiendo = true
+        }
+        log("-> " + Protocolo.hex(b))
+        val ok = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                g.writeCharacteristic(c, b, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                c.value = b
+                @Suppress("DEPRECATION")
+                g.writeCharacteristic(c)
+            }
+        } catch (_: Exception) { false }
+        if (!ok) {
+            synchronized(cola) { escribiendo = false }
+            main.postDelayed({ siguiente() }, 200)
+        } else {
+            // por si la lonchera no contesta la escritura
+            val miTurno = ++turno
+            main.postDelayed({
+                synchronized(cola) { if (escribiendo && turno == miTurno) escribiendo = false }
+                siguiente()
+            }, 1500)
+        }
+    }
+
+    fun cerrar() {
+        pararBusqueda()
+        desconectar()
+    }
+}
