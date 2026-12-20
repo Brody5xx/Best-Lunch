@@ -24,6 +24,9 @@ object Avisos {
 
     const val TIPO_LISTA = "lista"
     const val TIPO_ENVIAR = "enviar"
+    const val TIPO_CASI = "casi"
+    const val ID_CASI = 5
+    const val MINUTOS_ANTES = 5
 
     /** La lonchera solo acepta minuteros de hasta 5 horas; la app manda los más lejanos 4 h 30 antes */
     const val VENTANA_MIN = 4 * 60 + 30
@@ -71,6 +74,7 @@ object Avisos {
         if (meta != 0L && p.getLong("avisado_para", -1L) == meta) return
         p.edit().putLong("avisado_para", meta).apply()
         c.getSystemService(NotificationManager::class.java).cancel(ID_CUENTA)
+        c.getSystemService(NotificationManager::class.java).cancel(ID_CASI)
         notificar(c, ID_LISTA, L.t("Tu comida está lista", "Your meal is ready"),
             L.t("La lonchera terminó de calentar. ¡Buen provecho!", "The lunch box finished heating. Enjoy!"))
         cancelar(c, TIPO_LISTA)
@@ -108,12 +112,13 @@ object Avisos {
     fun reponer(c: Context) {
         val p = prefs(c)
         val ahora = System.currentTimeMillis()
-        for (tipo in listOf(TIPO_LISTA, TIPO_ENVIAR)) {
+        for (tipo in listOf(TIPO_LISTA, TIPO_ENVIAR, TIPO_CASI)) {
             val t = p.getLong("alarma_$tipo", 0L)
             if (t > ahora) programar(c, tipo, t)
             else if (t != 0L && tipo == TIPO_ENVIAR) programar(c, tipo, ahora + 5000)
         }
         cuenta(c)
+        siguienteDiario(c)
     }
 
     // ---------- Trabajo actual (la app lo recuerda aunque no esté conectada) ----------
@@ -140,20 +145,39 @@ object Avisos {
             .putLong("trabajo_guardado", System.currentTimeMillis())
             .apply()
         programar(c, TIPO_LISTA, listaMs)
+        ponerCasi(c, listaMs)
         cuenta(c)
+    }
+
+    /** Aviso unos minutos antes (si está activado en Ajustes) */
+    private fun ponerCasi(c: Context, listaMs: Long) {
+        val t = listaMs - MINUTOS_ANTES * 60_000L
+        if (prefs(c).getBoolean("aviso_antes", true) && t > System.currentTimeMillis() + 30_000L) programar(c, TIPO_CASI, t)
+        else cancelar(c, TIPO_CASI)
+    }
+
+    fun avisarCasiLista(c: Context) {
+        val tr = trabajo(c) ?: return
+        if (tr.listaMs - System.currentTimeMillis() > (MINUTOS_ANTES + 2) * 60_000L) return
+        notificar(c, ID_CASI, L.t("Tu comida casi está lista", "Your meal is almost ready"),
+            L.t("Estará caliente en $MINUTOS_ANTES minutos, a las ${horaTexto(c, tr.listaMs)}.",
+                "It will be hot in $MINUTOS_ANTES minutes, at ${horaTexto(c, tr.listaMs)}."))
     }
 
     /** Solo mueve la hora de "lista" (cuando la lonchera dice cuánto falta de verdad) */
     fun esperarComida(c: Context, listaMs: Long) {
         prefs(c).edit().putLong("lista_a_las", listaMs).apply()
         programar(c, TIPO_LISTA, listaMs)
+        ponerCasi(c, listaMs)
         cuenta(c)
     }
 
     fun olvidarComida(c: Context) {
         prefs(c).edit().remove("lista_a_las").remove("trabajo_modo").remove("trabajo_min").remove("trabajo_guardado").apply()
         cancelar(c, TIPO_LISTA)
+        cancelar(c, TIPO_CASI)
         c.getSystemService(NotificationManager::class.java).cancel(ID_CUENTA)
+        c.getSystemService(NotificationManager::class.java).cancel(ID_CASI)
     }
 
     fun horaTexto(c: Context, ms: Long): String {
@@ -201,6 +225,7 @@ object Avisos {
 
     fun guardarPlan(c: Context, plan: Plan) {
         prefs(c).edit()
+            .putBoolean("plan_diario", false)
             .putLong("plan_comida", plan.comidaMs)
             .putInt("plan_min", plan.minutos)
             .putInt("plan_temp", plan.tempC)
@@ -219,5 +244,75 @@ object Avisos {
     fun borrarPlan(c: Context) {
         prefs(c).edit().remove("plan_comida").remove("plan_min").remove("plan_temp").apply()
         cancelar(c, TIPO_ENVIAR)
+    }
+
+    // ---------- Horario fijo (todos los días que elijas) ----------
+
+    data class Diario(val activo: Boolean, val comidaMin: Int, val dias: Int, val minutos: Int, val tempC: Int) {
+        /** dia: 0 = domingo ... 6 = sábado */
+        fun tiene(dia: Int) = dias and (1 shl dia) != 0
+    }
+
+    fun diario(c: Context): Diario {
+        val p = prefs(c)
+        return Diario(
+            p.getBoolean("diario_on", false),
+            p.getInt("diario_comida", 12 * 60 + 30),
+            p.getInt("diario_dias", 0b0111110), // lunes a viernes
+            p.getInt("diario_min", 30),
+            p.getInt("diario_temp", Protocolo.TEMP_DEFECTO_C)
+        )
+    }
+
+    fun guardarDiario(c: Context, d: Diario) {
+        prefs(c).edit()
+            .putBoolean("diario_on", d.activo)
+            .putInt("diario_comida", d.comidaMin)
+            .putInt("diario_dias", d.dias)
+            .putInt("diario_min", d.minutos)
+            .putInt("diario_temp", d.tempC)
+            .remove("diario_saltar")
+            .apply()
+        // si el plan pendiente era del horario, se rehace con los datos nuevos
+        if (prefs(c).getBoolean("plan_diario", false) && plan(c) != null) {
+            borrarPlan(c); olvidarComida(c)
+        }
+        if (d.activo) siguienteDiario(c)
+    }
+
+    /** Si el usuario canceló la comida de hoy del horario, se brinca hasta la próxima */
+    fun saltarDiario(c: Context, hastaMs: Long) {
+        prefs(c).edit().putLong("diario_saltar", hastaMs).apply()
+    }
+
+    fun esDelDiario(c: Context) = prefs(c).getBoolean("plan_diario", false)
+
+    /** Busca la próxima comida del horario y la deja guardada para que la app la mande sola */
+    fun siguienteDiario(c: Context): Long? {
+        val d = diario(c)
+        if (!d.activo || d.dias == 0) return null
+        if (plan(c) != null) return null
+        val ahora = System.currentTimeMillis()
+        val tr = trabajo(c)
+        if (tr != null && tr.listaMs > ahora) return null
+        val saltar = prefs(c).getLong("diario_saltar", 0L)
+        val cal = java.util.Calendar.getInstance()
+        for (k in 0..7) {
+            val x = (cal.clone() as java.util.Calendar).apply {
+                add(java.util.Calendar.DAY_OF_YEAR, k)
+                set(java.util.Calendar.HOUR_OF_DAY, d.comidaMin / 60)
+                set(java.util.Calendar.MINUTE, d.comidaMin % 60)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val dia = x.get(java.util.Calendar.DAY_OF_WEEK) - 1
+            val ms = x.timeInMillis
+            if (d.tiene(dia) && ms - d.minutos * 60_000L > ahora + 60_000L && ms > saltar) {
+                guardarPlan(c, Plan(ms, d.minutos, d.tempC))
+                prefs(c).edit().putBoolean("plan_diario", true).apply()
+                return ms
+            }
+        }
+        return null
     }
 }

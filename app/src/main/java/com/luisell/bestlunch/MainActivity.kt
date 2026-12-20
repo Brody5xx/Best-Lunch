@@ -192,6 +192,25 @@ class MainActivity : Activity() {
         }
         col.addView(anillo, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(26) })
 
+        // --- Botón Detener (justo debajo del círculo para que siempre se vea) ---
+        val filaDetener = FrameLayout(this)
+        btnDetener = TextView(this).apply {
+            text = L.t("Detener", "Stop")
+            gravity = Gravity.CENTER
+            textSize = 17f
+            setTextColor(t.rojo)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.rojo)
+            setPadding(dp(30), dp(13), dp(30), dp(13))
+            minWidth = dp(200)
+            compoundDrawablePadding = dp(8)
+            visibility = View.GONE
+            setOnClickListener { confirmarDetener() }
+            rebote()
+        }
+        filaDetener.addView(btnDetener, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL))
+        col.addView(filaDetener, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+
         // --- Funciones ---
         val funciones = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         funciones.addView(tarjetaModo(Protocolo.MODO_MANTENER, R.drawable.ic_vapor, L.t("Mantener caliente", "Keep warm")) { mantener() },
@@ -202,19 +221,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(150), 1f).apply { leftMargin = dp(6) })
         col.addView(funciones, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(26) })
 
-        btnDetener = TextView(this).apply {
-            text = L.t("Detener", "Stop")
-            gravity = Gravity.CENTER
-            textSize = 17f
-            setTextColor(t.rojo)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.rojo)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            visibility = View.GONE
-            setOnClickListener { detener() }
-            rebote()
-        }
-        col.addView(btnDetener, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
 
         // entrada animada de todo
         for (i in 0 until col.childCount) col.getChildAt(i).entrar(80L * i)
@@ -291,7 +297,8 @@ class MainActivity : Activity() {
         for (m in tarjetas.keys) pintarTarjeta(m, m == modo)
         tarjetas[modo]?.let { it.animate().scaleX(1.06f).scaleY(1.06f).setDuration(150).withEndAction { it.animate().scaleX(1f).scaleY(1f).setDuration(200).start() }.start() }
         val activo = modo > 0
-        if (activo && btnDetener.visibility != View.VISIBLE) {
+        btnDetener.animate().cancel()
+        if (activo && (btnDetener.visibility != View.VISIBLE || btnDetener.alpha < 1f)) {
             btnDetener.visibility = View.VISIBLE
             btnDetener.alpha = 0f
             btnDetener.translationY = dp(20).toFloat()
@@ -419,8 +426,10 @@ class MainActivity : Activity() {
                 marcarModo(0)
                 btnDetener.text = L.t("Ya comí", "Done eating")
                 btnDetener.setTextColor(t.verde)
+                btnDetener.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
                 btnDetener.background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.verde)
-                if (btnDetener.visibility != View.VISIBLE) { btnDetener.visibility = View.VISIBLE; btnDetener.entrar(0) }
+                btnDetener.animate().cancel()
+                if (btnDetener.visibility != View.VISIBLE || btnDetener.alpha < 1f) { btnDetener.visibility = View.VISIBLE; btnDetener.entrar(0) }
             }
             ahora < tr.inicioCalorMs -> {
                 colores(false)
@@ -429,6 +438,16 @@ class MainActivity : Activity() {
                 anillo.subtitulo = if (plan != null)
                     L.t("Se programa sola a las ", "Auto-sends at ") + hora(horaMs(plan.comidaMs - Avisos.VENTANA_MIN * 60_000L))
                 else L.t("Calienta en ", "Heats in ") + duracion(tr.inicioCalorMs - ahora) + sinConexion
+                anillo.activo = true
+                anillo.ponerProgreso(0.04f)
+                marcarModo(Protocolo.MODO_PROGRAMADO)
+                btnRojo()
+            }
+            conectado && lonchera.ultimoEstado?.estado == Protocolo.Estado.PROGRAMADO -> {
+                // el reloj dice que ya debería calentar, pero la lonchera todavía espera
+                colores(false)
+                tituloHora(horaMs(tr.listaMs))
+                anillo.subtitulo = L.t("Por empezar a calentar", "About to start heating")
                 anillo.activo = true
                 anillo.ponerProgreso(0.04f)
                 marcarModo(Protocolo.MODO_PROGRAMADO)
@@ -456,7 +475,23 @@ class MainActivity : Activity() {
     private fun btnRojo() {
         btnDetener.text = L.t("Detener", "Stop")
         btnDetener.setTextColor(t.rojo)
+        btnDetener.setCompoundDrawablesRelativeWithIntrinsicBounds(icono(R.drawable.ic_parar, t.rojo), null, null, null)
         btnDetener.background = redondo(t.tarjeta, dp(28).toFloat(), dp(2), t.rojo)
+    }
+
+    private fun icono(id: Int, color: Int) = getDrawable(id)?.mutate()?.apply {
+        setTint(color)
+        setBounds(0, 0, dp(18), dp(18))
+    }
+
+    /** Pregunta antes de detener (para no detenerla por accidente) */
+    private fun confirmarDetener() {
+        val tr = Avisos.trabajo(this)
+        if (tr != null && System.currentTimeMillis() >= tr.listaMs) { detener(); return }
+        val h = Hoja(this, t, L.t("¿Detener la lonchera?", "Stop the lunch box?"),
+            L.t("Se apaga el calentamiento y se cancela el aviso.", "Heating turns off and the reminder is canceled."))
+        h.botones(L.t("Seguir", "Keep going"), L.t("Detener", "Stop")) { h.cerrar(); detener() }
+        h.mostrar()
     }
 
     /** Reloj de la pantalla: cada segundo vuelve a calcular el tiempo que falta */
@@ -511,13 +546,17 @@ class MainActivity : Activity() {
                 // la lonchera cuenta en minutos: solo se corrige si hay más de 90 segundos de diferencia
                 else if (kotlin.math.abs(tr.listaMs - lista) > 90_000L && !recien) Avisos.esperarComida(this, lista)
             }
-            Protocolo.Estado.PROGRAMADO -> if (tr == null && s.horaComidaMin > 0) {
+            Protocolo.Estado.PROGRAMADO -> if (s.horaComidaMin > 0 && !recien) {
+                // la hora que tiene guardada la lonchera es la que vale
                 val c = Calendar.getInstance()
                 val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
                 val faltan = (s.horaComidaMin - ahoraMin + 1440) % 1440
                 val lista = ahora - (c.get(Calendar.SECOND) * 1000L + c.get(Calendar.MILLISECOND)) + faltan * 60_000L
-                val min = if (s.minutosProgramados > 0) s.minutosProgramados else 30
-                Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, min, lista)
+                val min = if (s.minutosProgramados > 0) s.minutosProgramados else (tr?.minutos ?: 30)
+                if (tr == null || kotlin.math.abs(tr.listaMs - lista) >= 60_000L || tr.minutos != min) {
+                    anotar("Hora de la lonchera: ${hora(s.horaComidaMin)}, $min min")
+                    Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, min, lista)
+                }
             }
             Protocolo.Estado.LISTO -> {
                 // la lonchera no está haciendo nada pero la app creía que sí: alguien lo detuvo en la lonchera
@@ -678,8 +717,14 @@ class MainActivity : Activity() {
     private fun detener() {
         val tr = Avisos.trabajo(this)
         val yaLista = tr != null && System.currentTimeMillis() >= tr.listaMs
+        if (Avisos.esDelDiario(this)) {
+            // se cancela solo esta comida; el horario sigue para los próximos días
+            val p = Avisos.plan(this)
+            Avisos.saltarDiario(this, maxOf(p?.comidaMs ?: 0L, tr?.listaMs ?: 0L))
+        }
         Avisos.borrarPlan(this)
         Avisos.olvidarComida(this)
+        anillo.postDelayed({ Avisos.siguienteDiario(this); pintarTrabajo() }, 1500)
         btnRojo()
         if (lonchera.conexion != Lonchera.Conexion.CONECTADO) {
             aviso(if (yaLista) L.t("Buen provecho", "Enjoy your meal") else L.t("Cancelado en la app. Conecta la lonchera para detenerla.", "Canceled in the app. Connect the lunch box to stop it."))
@@ -1069,6 +1114,16 @@ class MainActivity : Activity() {
                 val st = lonchera.ultimoEstado
                 if (st != null) mostrarEstado(st) else pintarTrabajo()
             })
+        val d = Avisos.diario(this)
+        h.fila(R.drawable.ic_calendario, L.t("Horario fijo", "Fixed schedule"),
+            if (d.activo) resumenDiario(d) else L.t("Apagado · la lonchera se programa sola", "Off · the lunch box sets itself up"),
+            Color.parseColor("#F59E0B")) { h.cerrar(); dialogoDiario() }
+        h.fila(R.drawable.ic_campana, L.t("Avisar 5 min antes", "Notify 5 min before"),
+            L.t("Una notificación antes de que esté lista", "A notification before it's ready"), Color.parseColor("#EC4899"),
+            derecha = h.interruptor("No", L.t("Sí", "Yes"), prefs.getBoolean("aviso_antes", true)) { si ->
+                prefs.edit().putBoolean("aviso_antes", si).apply()
+                Avisos.trabajo(this)?.let { tr -> if (tr.listaMs > System.currentTimeMillis()) Avisos.esperarComida(this, tr.listaMs) }
+            })
         h.fila(R.drawable.ic_sincronizar, L.t("Sincronizar la hora", "Sync the time"),
             L.t("Pone en la lonchera la hora del teléfono", "Sets the phone's time on the lunch box"), Color.parseColor("#3D8BFF")) {
             if (conectada()) { lonchera.sincronizarHora(); aviso(L.t("Hora sincronizada", "Time synced")) }
@@ -1092,6 +1147,87 @@ class MainActivity : Activity() {
             aviso(L.t("Lonchera olvidada", "Lunch box forgotten"))
         }
         h.fila(R.drawable.ic_info, L.t("Acerca de", "About"), "Best-Lunch", t.suave) { h.cerrar(); acercaDe() }
+        h.mostrar()
+    }
+
+    private val letrasDias get() = if (L.t("es", "en") == "es") listOf("D", "L", "M", "X", "J", "V", "S") else listOf("S", "M", "T", "W", "T", "F", "S")
+
+    private fun resumenDiario(d: Avisos.Diario): String {
+        val dias = when (d.dias) {
+            0b1111111 -> L.t("Todos los días", "Every day")
+            0b0111110 -> L.t("Lunes a viernes", "Monday to Friday")
+            0b1000001 -> L.t("Fines de semana", "Weekends")
+            else -> (1..7).map { it % 7 }.filter { d.tiene(it) }.joinToString(" ") { letrasDias[it] }
+        }
+        return "$dias · " + hora(d.comidaMin)
+    }
+
+    private fun dialogoDiario() {
+        val d = Avisos.diario(this)
+        var dias = d.dias
+        var activo = d.activo
+        val h = Hoja(this, t, L.t("Horario fijo", "Fixed schedule"),
+            L.t("Tu comida lista a la misma hora los días que elijas. La app programa la lonchera sola.",
+                "Your meal ready at the same time on the days you pick. The app sets up the lunch box by itself."))
+        h.fila(R.drawable.ic_calendario, L.t("Activado", "On"), null, Color.parseColor("#F59E0B"),
+            derecha = h.interruptor("No", L.t("Sí", "Yes"), activo) { activo = it })
+
+        // días: L M X J V S D (lunes primero)
+        val filaDias = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        for (k in 1..7) {
+            val dia = k % 7
+            val b = TextView(this).apply {
+                text = letrasDias[dia]
+                gravity = Gravity.CENTER
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            fun pintar() {
+                val on = dias and (1 shl dia) != 0
+                b.background = if (on) degradado(t.naranjaClaro, t.naranja, dp(21).toFloat()) else redondo(t.fondo, dp(21).toFloat(), dp(1), t.borde)
+                b.setTextColor(if (on) Color.WHITE else t.suave)
+            }
+            pintar()
+            b.setOnClickListener {
+                dias = dias xor (1 shl dia)
+                pintar()
+                it.animate().scaleX(1.18f).scaleY(1.18f).setDuration(110).withEndAction { it.animate().scaleX(1f).scaleY(1f).setDuration(160).start() }.start()
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            filaDias.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
+        }
+        h.agregar(filaDias, 4)
+
+        @Suppress("InflateParams")
+        val reloj = layoutInflater.inflate(R.layout.reloj, null) as TimePicker
+        reloj.setIs24HourView(formato24)
+        reloj.hour = d.comidaMin / 60
+        reloj.minute = d.comidaMin % 60
+        val minutos = selector(Protocolo.MIN_CALENTAR, Protocolo.MAX_CALENTAR, d.minutos) { "$it min" }
+        val temp = selector(Protocolo.TEMP_MIN_C, Protocolo.TEMP_MAX_C, d.tempC) { grados(it) }
+        h.agregar(caja(L.t("Hora de comer", "Meal time"), reloj), 14)
+        h.agregar(dosCajas(caja(L.t("Calentar", "Heat for"), minutos), caja(L.t("Temperatura", "Temperature"), temp)), 12)
+        h.agregar(TextView(this).apply {
+            text = L.t("Unas 4 horas y media antes de comer, el teléfono tiene que estar cerca de la lonchera y con Bluetooth para mandarle el horario.",
+                "About 4.5 hours before the meal, keep the phone near the lunch box with Bluetooth on so it can send the schedule.")
+            textSize = 13f
+            setTextColor(t.suave)
+        }, 12)
+        h.botones(L.t("Cancelar", "Cancel"), L.t("Guardar", "Save")) {
+            if (activo && dias == 0) { aviso(L.t("Elige al menos un día", "Pick at least one day")); return@botones }
+            val nuevo = Avisos.Diario(activo, reloj.hour * 60 + reloj.minute, dias, minutos.value, temp.value)
+            pedirNotificaciones()
+            Avisos.guardarDiario(this, nuevo)
+            h.cerrar()
+            if (activo) {
+                val prox = Avisos.plan(this)
+                aviso(if (prox != null) L.t("Próxima comida: ", "Next meal: ") + Avisos.horaTexto(this, prox.comidaMs) + " · " +
+                    java.text.SimpleDateFormat("EEE d", java.util.Locale.getDefault()).format(java.util.Date(prox.comidaMs))
+                    else L.t("Horario guardado", "Schedule saved"))
+                lonchera.ultimoEstado?.let { mostrarEstado(it) } ?: pintarTrabajo()
+                if (lonchera.conexion == Lonchera.Conexion.CONECTADO) enviarPlanSiToca()
+            } else aviso(L.t("Horario apagado", "Schedule off"))
+        }
         h.mostrar()
     }
 

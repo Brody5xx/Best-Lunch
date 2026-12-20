@@ -22,7 +22,13 @@ class Receptor : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         when (i.action) {
             Intent.ACTION_BOOT_COMPLETED, "android.intent.action.MY_PACKAGE_REPLACED" -> Avisos.reponer(c)
-            "com.luisell.bestlunch.${Avisos.TIPO_LISTA}" -> Avisos.avisarComidaLista(c)
+            "com.luisell.bestlunch.${Avisos.TIPO_LISTA}" -> {
+                Avisos.avisarComidaLista(c)
+                // 2 horas después deja lista la próxima comida del horario fijo
+                Avisos.programar(c, "siguiente", System.currentTimeMillis() + 2 * 3600_000L)
+            }
+            "com.luisell.bestlunch.siguiente" -> Avisos.siguienteDiario(c)
+            "com.luisell.bestlunch.${Avisos.TIPO_CASI}" -> Avisos.avisarCasiLista(c)
             "com.luisell.bestlunch.${Avisos.TIPO_ENVIAR}" -> {
                 val s = Intent(c, ServicioEnvio::class.java)
                 try {
