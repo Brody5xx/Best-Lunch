@@ -750,9 +750,10 @@ class MainActivity : Activity() {
         NumberPicker(this).apply {
             minValue = min
             maxValue = max
+            // displayedValues en vez de formatter: así el número del medio se ve desde el principio
+            displayedValues = (min..max).map { formato(it) }.toTypedArray()
             value = valor.coerceIn(min, max)
             wrapSelectorWheel = false
-            setFormatter { formato(it) }
             descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
             if (Build.VERSION.SDK_INT >= 29) textColor = t.texto
             setOnValueChangedListener { v, _, _ -> v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
@@ -797,44 +798,177 @@ class MainActivity : Activity() {
         h.mostrar()
     }
 
+    /** Una hora posible para comer (cada 5 minutos) */
+    private data class Turno(val ms: Long, val texto: String)
+
+    /** Horas de una sección: 0 = próximas 5 h, 1 = más tarde hoy, 2 = mañana */
+    private fun turnos(seccion: Int, minutosCalentar: Int): List<Turno> {
+        val ahora = System.currentTimeMillis()
+        val paso = 5 * 60_000L
+        val cal = Calendar.getInstance().apply { set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+        val finHoy = (cal.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 55) }.timeInMillis
+        val limite5h = ahora + Protocolo.MAX_PROGRAMADO_MIN * 60_000L
+        val primero = ((ahora + minutosCalentar * 60_000L + 60_000L + paso - 1) / paso) * paso
+        val (desde, hasta) = when (seccion) {
+            0 -> primero to minOf(limite5h, finHoy + 24 * 3600_000L)
+            1 -> maxOf(primero, ((limite5h / paso) + 1) * paso) to finHoy
+            else -> {
+                val m = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0) }.timeInMillis
+                maxOf(m, primero, ((limite5h / paso) + 1) * paso) to m + 24 * 3600_000L - paso
+            }
+        }
+        val lista = ArrayList<Turno>()
+        var x = desde
+        while (x <= hasta) { lista.add(Turno(x, hora(horaMs(x)))); x += paso }
+        return lista
+    }
+
+    /** Selector de 3 o más opciones con una pastilla que se desliza */
+    private fun segmentos(opciones: List<String>, inicial: Int, alCambiar: (Int) -> Unit): FrameLayout {
+        val caja = FrameLayout(this).apply { background = redondo(t.fondo, dp(22).toFloat()) }
+        val pastilla = View(this).apply { background = degradado(t.naranjaClaro, t.naranja, dp(19).toFloat()) }
+        caja.addView(pastilla, FrameLayout.LayoutParams(0, dp(38)).apply { topMargin = dp(3); leftMargin = dp(3) })
+        val fila = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val textos = ArrayList<TextView>()
+        var actual = inicial
+        fun pintar(animar: Boolean) {
+            val ancho = (caja.width - dp(6)) / opciones.size
+            if (ancho <= 0) return
+            pastilla.layoutParams = (pastilla.layoutParams as FrameLayout.LayoutParams).apply { width = ancho }
+            val x = (ancho * actual).toFloat()
+            if (animar) pastilla.animate().translationX(x).setDuration(280).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+            else pastilla.translationX = x
+            textos.forEachIndexed { k, tv -> tv.setTextColor(if (k == actual) Color.WHITE else t.suave) }
+        }
+        opciones.forEachIndexed { k, o ->
+            val tv = TextView(this).apply {
+                text = o
+                gravity = Gravity.CENTER
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setOnClickListener {
+                    if (actual == k || !isEnabled) return@setOnClickListener
+                    actual = k
+                    pintar(true)
+                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    alCambiar(k)
+                }
+            }
+            textos.add(tv)
+            fila.addView(tv, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }
+        caja.addView(fila, FrameLayout.LayoutParams(-1, dp(44)))
+        caja.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> pintar(false) }
+        caja.tag = textos
+        return caja
+    }
+
     private fun dialogoProgramar() {
         if (!conectada()) return
-        val ahora = Calendar.getInstance()
-        val guardada = prefs.getInt("hora_comida", ahora.get(Calendar.HOUR_OF_DAY) * 60 + ahora.get(Calendar.MINUTE) + 90)
-        @Suppress("InflateParams")
-        val reloj = layoutInflater.inflate(R.layout.reloj, null) as TimePicker
-        reloj.setIs24HourView(formato24)
-        reloj.hour = (guardada / 60) % 24
-        reloj.minute = guardada % 60
         val minutos = selector(Protocolo.MIN_CALENTAR, Protocolo.MAX_CALENTAR, prefs.getInt("min_calentar", 30)) { "$it min" }
         val temp = selector(Protocolo.TEMP_MIN_C, Protocolo.TEMP_MAX_C, prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C)) { grados(it) }
+
+        // ruedita de horas (cada 5 minutos) de la sección elegida
+        val rueda = NumberPicker(this).apply {
+            wrapSelectorWheel = false
+            descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
+            if (Build.VERSION.SDK_INT >= 29) textColor = t.texto
+        }
+        val info = TextView(this).apply {
+            textSize = 14f
+            setTextColor(t.texto)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(10))
+        }
+        var seccion = 0
+        var lista: List<Turno> = emptyList()
+
+        fun explicar() {
+            val tr = lista.getOrNull(rueda.value) ?: run { info.text = ""; return }
+            val inicio = tr.ms - minutos.value * 60_000L
+            val faltan = tr.ms - System.currentTimeMillis()
+            val hastaInicio = inicio - System.currentTimeMillis()
+            val linea1 = L.t("Empieza a calentar a las ", "Starts heating at ") + hora(horaMs(inicio)) +
+                (if (hastaInicio > 60_000L) " (" + L.t("en ", "in ") + duracion(hastaInicio) + ")" else "")
+            val linea2 = if (faltan > Protocolo.MAX_PROGRAMADO_MIN * 60_000L)
+                "\n" + L.t("La app se lo manda sola a la lonchera a las ", "The app sends it to the lunch box at ") +
+                    hora(horaMs(tr.ms - Avisos.VENTANA_MIN * 60_000L))
+            else "\n" + L.t("La lonchera lo recibe ahora mismo", "The lunch box gets it right now")
+            info.text = linea1 + linea2
+        }
+
+        fun cargar(sec: Int, buscarMin: Int?) {
+            val anterior = lista.getOrNull(rueda.value)?.ms
+            lista = turnos(sec, minutos.value)
+            rueda.displayedValues = null
+            if (lista.isEmpty()) {
+                rueda.minValue = 0; rueda.maxValue = 0
+                rueda.displayedValues = arrayOf(L.t("Sin horas", "No times"))
+                info.text = L.t("No hay horas en esta sección", "No times in this section")
+                return
+            }
+            rueda.minValue = 0
+            rueda.maxValue = lista.size - 1
+            rueda.displayedValues = lista.map { it.texto }.toTypedArray()
+            var idx = 0
+            if (anterior != null) idx = lista.indexOfFirst { it.ms == anterior }.coerceAtLeast(0)
+            if (buscarMin != null) lista.indexOfFirst { horaMs(it.ms) == buscarMin }.let { if (it >= 0) idx = it }
+            rueda.value = idx
+            explicar()
+        }
+
+        // sección donde cae la última hora usada
+        val guardada = prefs.getInt("hora_comida", -1)
+        if (guardada >= 0) for (sec in 0..2) {
+            if (turnos(sec, minutos.value).any { horaMs(it.ms) == guardada }) { seccion = sec; break }
+        }
+
+        val tabs = segmentos(listOf(L.t("Próximas 5 h", "Next 5 h"), L.t("Más tarde", "Later today"), L.t("Mañana", "Tomorrow")), seccion) { k ->
+            seccion = k
+            rueda.alpha = 0f
+            cargar(k, null)
+            rueda.animate().alpha(1f).setDuration(220).start()
+        }
+        // si ya no quedan horas hoy después de 5 h, esa pestaña se ve apagada
+        @Suppress("UNCHECKED_CAST")
+        (tabs.tag as List<TextView>)[1].let { tv -> if (turnos(1, minutos.value).isEmpty()) { tv.isEnabled = false; tv.alpha = 0.35f } }
+
+        cargar(seccion, if (guardada >= 0) guardada else null)
+        rueda.setOnValueChangedListener { v, _, _ -> v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); explicar() }
+        minutos.setOnValueChangedListener { v, _, _ -> v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); cargar(seccion, null) }
+
         val h = Hoja(this, t, L.t("Minutero", "Timer"), L.t("La comida estará lista a la hora que elijas", "Your meal will be ready at the time you pick"))
-        h.agregar(caja(L.t("Hora de comer", "Meal time"), reloj))
+        h.agregar(tabs)
+        h.agregar(caja(L.t("Hora de comer", "Meal time"), LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(rueda, LinearLayout.LayoutParams(-1, -2))
+            addView(info)
+        }), 12)
         h.agregar(dosCajas(caja(L.t("Calentar", "Heat for"), minutos), caja(L.t("Temperatura", "Temperature"), temp)), 12)
         h.botones(L.t("Cancelar", "Cancel"), L.t("Programar", "Schedule")) {
-            val c = Calendar.getInstance()
-            val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
-            val comida = reloj.hour * 60 + reloj.minute
-            val faltan = (comida - ahoraMin + 1440) % 1440
+            val tr = lista.getOrNull(rueda.value) ?: return@botones
+            val faltan = ((tr.ms - System.currentTimeMillis()) / 60_000L).toInt()
             if (faltan < minutos.value) {
                 aviso(L.t("No da tiempo de calentar antes de esa hora", "Not enough time to heat before then"))
+                cargar(seccion, null)
                 return@botones
             }
+            val comida = horaMs(tr.ms)
             prefs.edit().putInt("hora_comida", comida).putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
             h.cerrar()
             pedirNotificaciones()
-            val comidaMs = System.currentTimeMillis() - (c.get(Calendar.SECOND) * 1000L + c.get(Calendar.MILLISECOND)) + faltan * 60_000L
             if (faltan <= Protocolo.MAX_PROGRAMADO_MIN) {
                 // la lonchera lo acepta directo
                 Avisos.borrarPlan(this)
-                Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, minutos.value, comidaMs)
+                Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, minutos.value, tr.ms)
                 lonchera.sincronizarHora()
                 mandar(Protocolo.programado(minutos.value, temp.value, comida),
                     L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
             } else {
                 // más de 5 horas: la app lo guarda y se lo manda sola a la lonchera más tarde
-                Avisos.guardarPlan(this, Avisos.Plan(comidaMs, minutos.value, temp.value))
-                aviso(L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
+                Avisos.guardarPlan(this, Avisos.Plan(tr.ms, minutos.value, temp.value))
+                aviso(L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida) +
+                    if (seccion == 2) L.t(" de mañana", " tomorrow") else "")
                 pintarTrabajo()
             }
         }
