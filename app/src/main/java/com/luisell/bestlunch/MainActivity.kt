@@ -63,6 +63,8 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("best_lunch", Context.MODE_PRIVATE)
         lonchera = Lonchera(this)
         lonchera.fahrenheit = fahrenheit
+        Compartido.lonchera = lonchera
+        Avisos.crearCanales(this)
         setContentView(construir())
 
         lonchera.alCambiarConexion = { mostrarConexion(it) }
@@ -76,6 +78,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (Compartido.lonchera === lonchera) Compartido.lonchera = null
         lonchera.cerrar()
         super.onDestroy()
     }
@@ -341,7 +344,9 @@ class MainActivity : Activity() {
             anillo.activo = false
             anillo.ponerProgreso(0f)
             marcarModo(0)
+            mostrarPlan()
         } else {
+            enviarPlanSiToca()
             val st = lonchera.ultimoEstado
             if (st != null) mostrarEstado(st) else txtInfo.text = info
         }
@@ -355,12 +360,47 @@ class MainActivity : Activity() {
         return "%d:%02d".format(h, m)
     }
 
+    private var estadoAntes: Protocolo.Estado? = null
+
+    /** Muestra el minutero guardado en el círculo (cuando falta más de 5 horas) */
+    private fun mostrarPlan(): Boolean {
+        val p = Avisos.plan(this) ?: return false
+        val c = Calendar.getInstance().apply { timeInMillis = p.comidaMs }
+        val envio = Calendar.getInstance().apply { timeInMillis = p.comidaMs - Avisos.VENTANA_MIN * 60_000L }
+        anillo.titulo = hora(c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE))
+        anillo.subtitulo = L.t("Se programa sola a las ", "Auto-sends at ") + hora(envio.get(Calendar.HOUR_OF_DAY) * 60 + envio.get(Calendar.MINUTE))
+        anillo.activo = true
+        anillo.ponerProgreso(0.04f)
+        marcarModo(Protocolo.MODO_PROGRAMADO)
+        anillo.invalidate()
+        return true
+    }
+
+    /** Si hay un minutero guardado y ya está dentro de las 5 horas, mandarlo ahora */
+    private fun enviarPlanSiToca() {
+        val p = Avisos.plan(this) ?: return
+        if (System.currentTimeMillis() < p.comidaMs - Avisos.VENTANA_MIN * 60_000L) return
+        if (System.currentTimeMillis() > p.comidaMs - p.minutos * 60_000L) { Avisos.borrarPlan(this); return }
+        val c = Calendar.getInstance().apply { timeInMillis = p.comidaMs }
+        lonchera.sincronizarHora()
+        lonchera.enviar(Protocolo.programado(p.minutos, p.tempC, c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)))
+        Avisos.borrarPlan(this)
+        Avisos.esperarComida(this, p.comidaMs)
+    }
+
     private fun mostrarEstado(s: Protocolo.Status) {
+        // la comida terminó de calentarse: avisar
+        val antes = estadoAntes
+        estadoAntes = s.estado
+        if ((antes == Protocolo.Estado.CALENTANDO || antes == Protocolo.Estado.PROGRAMADO) &&
+            (s.estado == Protocolo.Estado.MANTENER || s.estado == Protocolo.Estado.LISTO)) {
+            Avisos.avisarComidaLista(this)
+        }
         txtInfo.text = if (s.cargando) L.t("Conectada · cargando", "Connected · charging") else L.t("Conectada", "Connected")
         mostrarBateria(s.bateria, s.cargando)
 
         when (s.estado) {
-            Protocolo.Estado.LISTO -> {
+            Protocolo.Estado.LISTO -> if (!mostrarPlan()) {
                 anillo.titulo = L.t("Lista", "Ready")
                 anillo.subtitulo = L.t("Elige una función", "Choose a function") +
                     (if (s.temperatura > 0) " · " + grados(s.temperaturaC) else "")
@@ -476,6 +516,12 @@ class MainActivity : Activity() {
         anillo.postDelayed({ lonchera.enviar(Protocolo.pedirEstado()) }, 600)
     }
 
+    /** Pide permiso de notificaciones (Android 13+) la primera vez que se usa */
+    private fun pedirNotificaciones() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 12)
+    }
+
     private fun conectada(): Boolean {
         if (lonchera.conexion == Lonchera.Conexion.CONECTADO) return true
         aviso(L.t("Primero conecta la lonchera", "Connect the lunch box first"))
@@ -488,6 +534,14 @@ class MainActivity : Activity() {
     }
 
     private fun detener() {
+        val habiaPlan = Avisos.plan(this) != null
+        Avisos.borrarPlan(this)
+        Avisos.olvidarComida(this)
+        if (lonchera.conexion != Lonchera.Conexion.CONECTADO && habiaPlan) {
+            aviso(L.t("Minutero cancelado", "Timer canceled"))
+            lonchera.ultimoEstado?.let { mostrarEstado(it) } ?: marcarModo(0)
+            return
+        }
         mandar(Protocolo.parar(), L.t("Detenido", "Stopped"))
     }
 
@@ -546,6 +600,9 @@ class MainActivity : Activity() {
         h.botones(L.t("Cancelar", "Cancel"), L.t("Empezar", "Start")) {
             prefs.edit().putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
             h.cerrar()
+            pedirNotificaciones()
+            Avisos.borrarPlan(this)
+            Avisos.esperarComida(this, System.currentTimeMillis() + minutos.value * 60_000L)
             mandar(Protocolo.calentar(minutos.value, temp.value), L.t("Calentando", "Heating"))
         }
         h.mostrar()
@@ -570,16 +627,26 @@ class MainActivity : Activity() {
             val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
             val comida = reloj.hour * 60 + reloj.minute
             val faltan = (comida - ahoraMin + 1440) % 1440
-            when {
-                faltan < minutos.value -> aviso(L.t("No da tiempo de calentar antes de esa hora", "Not enough time to heat before then"))
-                faltan > Protocolo.MAX_PROGRAMADO_MIN -> aviso(L.t("La hora de comer debe ser dentro de 5 horas", "Meal time must be within 5 hours"))
-                else -> {
-                    prefs.edit().putInt("hora_comida", comida).putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
-                    h.cerrar()
-                    lonchera.sincronizarHora()
-                    mandar(Protocolo.programado(minutos.value, temp.value, comida),
-                        L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
-                }
+            if (faltan < minutos.value) {
+                aviso(L.t("No da tiempo de calentar antes de esa hora", "Not enough time to heat before then"))
+                return@botones
+            }
+            prefs.edit().putInt("hora_comida", comida).putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
+            h.cerrar()
+            pedirNotificaciones()
+            val comidaMs = System.currentTimeMillis() - (c.get(Calendar.SECOND) * 1000L + c.get(Calendar.MILLISECOND)) + faltan * 60_000L
+            if (faltan <= Protocolo.MAX_PROGRAMADO_MIN) {
+                // la lonchera lo acepta directo
+                Avisos.borrarPlan(this)
+                Avisos.esperarComida(this, comidaMs)
+                lonchera.sincronizarHora()
+                mandar(Protocolo.programado(minutos.value, temp.value, comida),
+                    L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
+            } else {
+                // más de 5 horas: la app lo guarda y se lo manda sola a la lonchera más tarde
+                Avisos.guardarPlan(this, Avisos.Plan(comidaMs, minutos.value, temp.value))
+                aviso(L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida))
+                mostrarPlan()
             }
         }
         h.mostrar()

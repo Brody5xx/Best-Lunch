@@ -1,0 +1,129 @@
+package com.luisell.bestlunch
+
+import android.app.Notification
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import java.util.Calendar
+
+/** La conexión que tenga abierta la pantalla (para no abrir dos a la vez) */
+object Compartido {
+    var lonchera: Lonchera? = null
+}
+
+/** Recibe las alarmas y el reinicio del teléfono */
+class Receptor : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        when (i.action) {
+            Intent.ACTION_BOOT_COMPLETED, "android.intent.action.MY_PACKAGE_REPLACED" -> Avisos.reponer(c)
+            "com.luisell.bestlunch.${Avisos.TIPO_LISTA}" -> Avisos.avisarComidaLista(c)
+            "com.luisell.bestlunch.${Avisos.TIPO_ENVIAR}" -> {
+                val s = Intent(c, ServicioEnvio::class.java)
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(s) else c.startService(s)
+                } catch (_: Exception) {
+                    Avisos.notificar(c, Avisos.ID_FALLO, L.t("Abre Best-Lunch", "Open Best-Lunch"),
+                        L.t("Toca aquí para mandar el minutero a la lonchera.", "Tap here to send the timer to the lunch box."))
+                }
+            }
+        }
+    }
+}
+
+/** Se conecta un momento a la lonchera para mandarle el minutero guardado */
+class ServicioEnvio : Service() {
+
+    private val main = Handler(Looper.getMainLooper())
+    private var propia: Lonchera? = null
+    private var terminado = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Avisos.crearCanales(this)
+        val n = Notification.Builder(this, Avisos.CANAL_TRABAJO)
+            .setSmallIcon(R.drawable.ic_noti)
+            .setContentTitle(L.t("Programando la lonchera", "Setting up the lunch box"))
+            .setContentText(L.t("Mandando el minutero...", "Sending the timer..."))
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(Avisos.ID_TRABAJO, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            else startForeground(Avisos.ID_TRABAJO, n)
+        } catch (_: Exception) {
+            fallo(); return START_NOT_STICKY
+        }
+        enviar()
+        main.postDelayed({ if (!terminado) fallo() }, 60_000)
+        return START_NOT_STICKY
+    }
+
+    private fun comando(plan: Avisos.Plan): ByteArray {
+        val c = Calendar.getInstance().apply { timeInMillis = plan.comidaMs }
+        val comida = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        return Protocolo.programado(plan.minutos, plan.tempC, comida)
+    }
+
+    private fun enviar() {
+        val plan = Avisos.plan(this)
+        if (plan == null) { terminar(); return }
+        val fahrenheit = getSharedPreferences("best_lunch", MODE_PRIVATE).getBoolean("fahrenheit", false)
+
+        // si la pantalla ya está conectada, se usa esa conexión
+        val abierta = Compartido.lonchera
+        if (abierta != null && abierta.conexion == Lonchera.Conexion.CONECTADO) {
+            abierta.sincronizarHora()
+            abierta.enviar(comando(plan))
+            listo()
+            return
+        }
+
+        val dir = getSharedPreferences("best_lunch", MODE_PRIVATE).getString("direccion", null)
+        if (dir == null) { fallo(); return }
+        val l = Lonchera(applicationContext)
+        l.fahrenheit = fahrenheit
+        propia = l
+        l.alCambiarConexion = { estado ->
+            if (estado == Lonchera.Conexion.CONECTADO && !terminado) {
+                l.enviar(comando(plan))
+                main.postDelayed({ listo() }, 2500)
+            }
+        }
+        l.conectar(dir)
+    }
+
+    private fun listo() {
+        terminado = true
+        val plan = Avisos.plan(this)
+        Avisos.borrarPlan(this)
+        if (plan != null) Avisos.esperarComida(this, plan.comidaMs)
+        terminar()
+    }
+
+    private fun fallo() {
+        if (terminado) return
+        terminado = true
+        val plan = Avisos.plan(this)
+        // reintentar en 5 minutos mientras todavía dé tiempo de calentar
+        if (plan != null && System.currentTimeMillis() + 5 * 60_000L < plan.comidaMs - plan.minutos * 60_000L) {
+            Avisos.programar(this, Avisos.TIPO_ENVIAR, System.currentTimeMillis() + 5 * 60_000L)
+        } else {
+            Avisos.notificar(this, Avisos.ID_FALLO, L.t("No se pudo programar la lonchera", "Couldn't set up the lunch box"),
+                L.t("Abre Best-Lunch cerca de la lonchera para mandar el minutero.", "Open Best-Lunch near the lunch box to send the timer."))
+        }
+        terminar()
+    }
+
+    private fun terminar() {
+        propia?.cerrar()
+        propia = null
+        main.removeCallbacksAndMessages(null)
+        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true)
+        stopSelf()
+    }
+}
