@@ -47,12 +47,21 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
     }
 }
 
+// Las fotos de pantallas solo se sacan aquí para revisar el diseño; en GitHub no se corren
+tasks.withType<Test>().configureEach {
+    if (System.getenv("CI") != null) exclude("**/Capturas*")
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
 }
