@@ -340,6 +340,7 @@ class MainActivity : Activity() {
                 filaBateria.animate().alpha(0f).setDuration(200).withEndAction { filaBateria.visibility = View.GONE }.start()
             bateriaAntes = -1
             anillo.titulo = "--"
+            anillo.sufijo = ""
             anillo.subtitulo = info
             anillo.activo = false
             anillo.ponerProgreso(0f)
@@ -354,10 +355,27 @@ class MainActivity : Activity() {
 
     private fun grados(c: Int) = if (fahrenheit) "${c * 9 / 5 + 32}°F" else "$c°C"
 
-    private fun hora(min: Int): String {
+    /** 24 h o 12 h (al principio usa el formato del teléfono) */
+    private val formato24 get() = prefs.getBoolean("formato24", android.text.format.DateFormat.is24HourFormat(this))
+
+    /** Hora y, en formato 12 h, "AM"/"PM" aparte */
+    private fun horaPartes(min: Int): Pair<String, String> {
         val h = (min / 60) % 24
         val m = min % 60
-        return "%d:%02d".format(h, m)
+        if (formato24) return "%d:%02d".format(h, m) to ""
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return "%d:%02d".format(h12, m) to (if (h < 12) "AM" else "PM")
+    }
+
+    private fun hora(min: Int): String {
+        val (t, suf) = horaPartes(min)
+        return if (suf.isEmpty()) t else "$t $suf"
+    }
+
+    private fun tituloHora(min: Int) {
+        val (t, suf) = horaPartes(min)
+        anillo.titulo = t
+        anillo.sufijo = suf
     }
 
     private var estadoAntes: Protocolo.Estado? = null
@@ -367,7 +385,7 @@ class MainActivity : Activity() {
         val p = Avisos.plan(this) ?: return false
         val c = Calendar.getInstance().apply { timeInMillis = p.comidaMs }
         val envio = Calendar.getInstance().apply { timeInMillis = p.comidaMs - Avisos.VENTANA_MIN * 60_000L }
-        anillo.titulo = hora(c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE))
+        tituloHora(c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE))
         anillo.subtitulo = L.t("Se programa sola a las ", "Auto-sends at ") + hora(envio.get(Calendar.HOUR_OF_DAY) * 60 + envio.get(Calendar.MINUTE))
         anillo.activo = true
         anillo.ponerProgreso(0.04f)
@@ -396,6 +414,7 @@ class MainActivity : Activity() {
             (s.estado == Protocolo.Estado.MANTENER || s.estado == Protocolo.Estado.LISTO)) {
             Avisos.avisarComidaLista(this)
         }
+        anillo.sufijo = ""
         txtInfo.text = if (s.cargando) L.t("Conectada · cargando", "Connected · charging") else L.t("Conectada", "Connected")
         mostrarBateria(s.bateria, s.cargando)
 
@@ -424,7 +443,7 @@ class MainActivity : Activity() {
                 marcarModo(Protocolo.MODO_MANTENER)
             }
             Protocolo.Estado.PROGRAMADO -> {
-                anillo.titulo = hora(s.horaComidaMin)
+                tituloHora(s.horaComidaMin)
                 anillo.subtitulo = L.t("Comida programada", "Meal scheduled")
                 anillo.activo = true
                 anillo.ponerProgreso(0.08f)
@@ -614,7 +633,7 @@ class MainActivity : Activity() {
         val guardada = prefs.getInt("hora_comida", ahora.get(Calendar.HOUR_OF_DAY) * 60 + ahora.get(Calendar.MINUTE) + 90)
         @Suppress("InflateParams")
         val reloj = layoutInflater.inflate(R.layout.reloj, null) as TimePicker
-        reloj.setIs24HourView(android.text.format.DateFormat.is24HourFormat(this))
+        reloj.setIs24HourView(formato24)
         reloj.hour = (guardada / 60) % 24
         reloj.minute = guardada % 60
         val minutos = selector(Protocolo.MIN_CALENTAR, Protocolo.MAX_CALENTAR, prefs.getInt("min_calentar", 30)) { "$it min" }
@@ -917,6 +936,13 @@ class MainActivity : Activity() {
                 lonchera.fahrenheit = f
                 if (lonchera.conexion == Lonchera.Conexion.CONECTADO) lonchera.sincronizarHora()
                 lonchera.ultimoEstado?.let { mostrarEstado(it) }
+            })
+        h.fila(R.drawable.ic_reloj, L.t("Formato de hora", "Time format"), L.t("Cómo se ven las horas", "How times are shown"),
+            Color.parseColor("#14B8A6"),
+            derecha = h.interruptor("12 h", "24 h", formato24) { es24 ->
+                prefs.edit().putBoolean("formato24", es24).apply()
+                val st = lonchera.ultimoEstado
+                if (st != null) mostrarEstado(st) else mostrarPlan()
             })
         h.fila(R.drawable.ic_sincronizar, L.t("Sincronizar la hora", "Sync the time"),
             L.t("Pone en la lonchera la hora del teléfono", "Sets the phone's time on the lunch box"), Color.parseColor("#3D8BFF")) {

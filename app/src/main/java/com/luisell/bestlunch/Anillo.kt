@@ -27,6 +27,8 @@ class Anillo(ctx: Context) : View(ctx) {
 
     var titulo = "--"
     var subtitulo = ""
+    /** "AM"/"PM" que se dibuja más chiquito al lado de la hora */
+    var sufijo = ""
     var activo = false
         set(v) {
             if (field == v) return
@@ -45,6 +47,7 @@ class Anillo(ctx: Context) : View(ctx) {
     private val pVapor = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val pTitulo = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) }
     private val pSub = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.create("sans-serif", Typeface.NORMAL) }
+    private val pSufijo = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) }
     private val rect = RectF()
     private val camino = Path()
 
@@ -120,7 +123,20 @@ class Anillo(ctx: Context) : View(ctx) {
 
         pTitulo.color = colorTexto
         pTitulo.textSize = 46 * d
-        c.drawText(titulo, cx, cy + 16 * d, pTitulo)
+        if (sufijo.isEmpty()) {
+            c.drawText(titulo, cx, cy + 16 * d, pTitulo)
+        } else {
+            pSufijo.color = colorA
+            pSufijo.textSize = 18 * d
+            val anchoT = pTitulo.measureText(titulo)
+            val anchoS = pSufijo.measureText(sufijo)
+            val espacio = 6 * d
+            val inicio = cx - (anchoT + espacio + anchoS) / 2f
+            pTitulo.textAlign = Paint.Align.LEFT
+            c.drawText(titulo, inicio, cy + 16 * d, pTitulo)
+            pTitulo.textAlign = Paint.Align.CENTER
+            c.drawText(sufijo, inicio + anchoT + espacio, cy + 16 * d, pSufijo)
+        }
         pSub.color = colorSuave
         pSub.textSize = 15 * d
         c.drawText(subtitulo, cx, cy + 44 * d, pSub)
