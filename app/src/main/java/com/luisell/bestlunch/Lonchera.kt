@@ -40,6 +40,7 @@ class Lonchera(private val ctx: Context) {
     var alRecibirEstado: ((Protocolo.Status) -> Unit)? = null
     var alEncontrar: ((Encontrado) -> Unit)? = null
     var alRegistro: ((String) -> Unit)? = null
+    var alFallarBusqueda: (() -> Unit)? = null
 
     var conexion = Conexion.DESCONECTADO
         private set
@@ -80,6 +81,12 @@ class Lonchera(private val ctx: Context) {
                 nombre.contains("lunch", ignoreCase = true)
             main.post { alEncontrar?.invoke(Encontrado(r.device, nombre, r.rssi, esLonchera)) }
         }
+
+        override fun onScanFailed(errorCode: Int) {
+            log("La búsqueda falló (código $errorCode)")
+            buscando = false
+            main.post { alFallarBusqueda?.invoke() }
+        }
     }
 
     fun buscar() {
@@ -89,10 +96,19 @@ class Lonchera(private val ctx: Context) {
         if (conexion == Conexion.DESCONECTADO) cambiar(Conexion.BUSCANDO)
         val ajustes = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try { sc.startScan(null, ajustes, scanCb) } catch (_: Exception) { buscando = false }
-        main.postDelayed({ pararBusqueda() }, 15000)
+        main.removeCallbacks(finBusqueda)
+        main.postDelayed(finBusqueda, 20000)
     }
 
+    private val finBusqueda = Runnable { pararBusqueda() }
+
+    /** Equipos que ya están conectados al teléfono (esos no se anuncian, así que la búsqueda no los ve) */
+    fun yaConectados(): List<BluetoothDevice> = try {
+        (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).getConnectedDevices(BluetoothProfile.GATT)
+    } catch (_: Exception) { emptyList() }
+
     fun pararBusqueda() {
+        main.removeCallbacks(finBusqueda)
         if (!buscando) return
         buscando = false
         try { adapter?.bluetoothLeScanner?.stopScan(scanCb) } catch (_: Exception) {}

@@ -666,8 +666,16 @@ class MainActivity : Activity() {
         }
     }
 
+    private var listaOtros: LinearLayout? = null
+    private var txtOtros: TextView? = null
+    private var ayudaBusqueda: View? = null
+    private var cantidadOtros = 0
+    private var encontroLonchera = false
+
     private fun dialogoBuscar() {
         vistos.clear()
+        cantidadOtros = 0
+        encontroLonchera = false
         val h = Hoja(this, t, L.t("Conectar lonchera", "Connect lunch box"),
             L.t("Mantén la lonchera encendida y a menos de 1 metro", "Keep it powered on and within 1 meter (3 ft)"))
         val buscandoTxt = TextView(this).apply {
@@ -682,51 +690,131 @@ class MainActivity : Activity() {
             duration = 700; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start()
         }
         h.agregar(buscandoTxt)
+
+        // loncheras (siempre arriba)
         val lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         h.agregar(lista)
         listaBusqueda = lista
         lista.tag = h
-        h.alCerrar = { lonchera.pararBusqueda(); listaBusqueda = null }
+
+        // ayuda si no aparece
+        val ayuda = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = redondo(t.fondo, dp(20).toFloat(), dp(1), t.borde)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            visibility = View.GONE
+            addView(TextView(this@MainActivity).apply {
+                text = L.t("¿No aparece tu lonchera?", "Can't find your lunch box?")
+                textSize = 16f
+                setTextColor(t.texto)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = L.t(
+                    "1. Cierra por completo cualquier otra app conectada a la lonchera. Mientras otra app la tiene conectada, la lonchera se esconde.\n2. Apaga y prende la lonchera.\n3. Acércala al teléfono y busca otra vez.",
+                    "1. Fully close any other app connected to the lunch box. While another app is connected, the lunch box hides.\n2. Turn the lunch box off and on.\n3. Bring it close to the phone and search again.")
+                textSize = 14f
+                setTextColor(t.suave)
+                setPadding(0, dp(6), 0, dp(12))
+            })
+            addView(h.boton(L.t("Buscar otra vez", "Search again"), true) {
+                visibility = View.GONE
+                lonchera.pararBusqueda()
+                lonchera.buscar()
+            }, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        ayudaBusqueda = ayuda
+        h.agregar(ayuda, 4)
+
+        // otros equipos (escondidos)
+        val otros = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val tituloOtros = TextView(this).apply {
+            textSize = 14f
+            setTextColor(t.suave)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(4), dp(14), dp(4), dp(10))
+            visibility = View.GONE
+            setOnClickListener {
+                val abrir = otros.visibility != View.VISIBLE
+                otros.visibility = if (abrir) View.VISIBLE else View.GONE
+                if (abrir) for (k in 0 until otros.childCount) otros.getChildAt(k).entrar(30L * k)
+                pintarOtros(abrir)
+            }
+        }
+        txtOtros = tituloOtros
+        listaOtros = otros
+        h.agregar(tituloOtros)
+        h.agregar(otros)
+
+        h.alCerrar = { lonchera.pararBusqueda(); listaBusqueda = null; listaOtros = null; txtOtros = null; ayudaBusqueda = null }
         h.botones(L.t("Cerrar", "Close"), null, null)
         h.mostrar()
+
+        // la lonchera guardada aparece enseguida (aunque no se esté anunciando)
+        val guardada = prefs.getString("direccion", null)
+        for (dev in lonchera.yaConectados()) {
+            val n = try { dev.name } catch (_: SecurityException) { null } ?: continue
+            if (dev.address == guardada || n.startsWith("QIMI", true) || n.contains("lunch", true))
+                agregarEncontrado(Lonchera.Encontrado(dev, n, -50, true))
+        }
+        if (guardada != null && !vistos.contains(guardada)) {
+            try {
+                val dev = BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(guardada)
+                if (dev != null) agregarEncontrado(Lonchera.Encontrado(dev, L.t("Guardada", "Saved"), -100, true))
+            } catch (_: Exception) {}
+        }
+
+        lonchera.alFallarBusqueda = {
+            ayudaBusqueda?.visibility = View.VISIBLE
+            aviso(L.t("El teléfono pausó la búsqueda. Espera 30 segundos y busca otra vez.", "The phone paused searching. Wait 30 seconds and try again."))
+        }
         lonchera.buscar()
+        // si en 8 segundos no salió ninguna lonchera, mostrar la ayuda
+        lista.postDelayed({
+            if (listaBusqueda != null && !encontroLonchera) ayudaBusqueda?.let { it.visibility = View.VISIBLE; it.entrar(0) }
+        }, 8000)
+    }
+
+    private fun pintarOtros(abierto: Boolean) {
+        txtOtros?.text = (if (abierto) "▾  " else "▸  ") + L.t("Otros equipos Bluetooth", "Other Bluetooth devices") + " ($cantidadOtros)"
     }
 
     private fun agregarEncontrado(e: Lonchera.Encontrado) {
         val lista = listaBusqueda ?: return
         val dir = e.device.address
         if (!vistos.add(dir)) return
+        val guardada = dir == prefs.getString("direccion", null)
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = if (e.esLonchera) degradado(t.naranjaClaro, t.naranja, dp(20).toFloat()) else redondo(t.fondo, dp(20).toFloat())
             setOnClickListener {
                 prefs.edit().putString("direccion", dir).apply()
-                if (prefs.getString("nombre", null) == null && e.esLonchera) {
-                    // nombre genérico (no se usa el nombre de la marca)
-                    txtNombre.text = L.t("Mi lonchera", "My lunch box")
-                }
                 (lista.tag as? Hoja)?.cerrar()
                 lonchera.conectar(dir)
             }
             rebote()
         }
         val textos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val blanco = android.graphics.Color.WHITE
+        val blanco = Color.WHITE
         textos.addView(TextView(this).apply {
-            text = if (e.esLonchera) L.t("Lonchera", "Lunch box") else e.nombre
-            textSize = 16f
+            text = when {
+                guardada -> prefs.getString("nombre", null) ?: L.t("Mi lonchera", "My lunch box")
+                e.esLonchera -> L.t("Lonchera", "Lunch box")
+                else -> e.nombre
+            }
+            textSize = 17f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(if (e.esLonchera) blanco else t.texto)
         })
         textos.addView(TextView(this).apply {
-            text = if (e.esLonchera) "${e.nombre} · $dir" else dir
+            text = if (guardada) L.t("Tu lonchera guardada · toca para conectar", "Your saved lunch box · tap to connect") else dir
             textSize = 12f
             setTextColor(if (e.esLonchera) blanco else t.suave)
         })
         item.addView(textos, LinearLayout.LayoutParams(0, -2, 1f))
-        item.addView(TextView(this).apply {
+        if (e.senal > -100) item.addView(TextView(this).apply {
             text = when {
                 e.senal > -60 -> L.t("Muy cerca", "Very close")
                 e.senal > -80 -> L.t("Cerca", "Close")
@@ -736,8 +824,19 @@ class MainActivity : Activity() {
             setTextColor(if (e.esLonchera) blanco else t.suave)
         })
         val lp = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-        if (e.esLonchera) lista.addView(item, 0, lp) else lista.addView(item, lp)
-        item.entrar(0)
+        if (e.esLonchera) {
+            if (e.senal > -100) encontroLonchera = true
+            if (encontroLonchera) ayudaBusqueda?.visibility = View.GONE
+            lista.addView(item, lp)
+            item.entrar(0)
+            item.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        } else {
+            val otros = listaOtros ?: return
+            otros.addView(item, lp)
+            cantidadOtros++
+            txtOtros?.visibility = View.VISIBLE
+            pintarOtros(otros.visibility == View.VISIBLE)
+        }
     }
 
     // ================= Ajustes =================
