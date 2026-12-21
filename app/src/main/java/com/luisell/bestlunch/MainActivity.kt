@@ -46,6 +46,8 @@ class MainActivity : Activity() {
     private lateinit var btnConectar: TextView
     private lateinit var btnEncender: ImageView
     private lateinit var anillo: Anillo
+    private lateinit var pantalla: PantallaLonchera
+    private lateinit var txtPantalla: TextView
     private lateinit var btnDetener: TextView
     private val tarjetas = HashMap<Int, LinearLayout>()
 
@@ -196,6 +198,17 @@ class MainActivity : Activity() {
         }
         tarjeta.addView(btnConectar, LinearLayout.LayoutParams(-1, -2))
         col.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(22) })
+
+        // --- Pantalla de la lonchera (copia en vivo) ---
+        pantalla = PantallaLonchera(this).apply { elevation = dp(4).toFloat() }
+        col.addView(pantalla, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+        txtPantalla = TextView(this).apply {
+            textSize = 13f
+            setTextColor(t.suave)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        }
+        col.addView(txtPantalla)
 
         // --- Anillo ---
         anillo = Anillo(this).apply {
@@ -355,6 +368,7 @@ class MainActivity : Activity() {
         for (v in tarjetas.values) v.animate().alpha(if (conectado) 1f else 0.55f).setDuration(250).start()
 
         if (!conectado) {
+            pintarPantallaSinConexion()
             txtInfo.text = info
             if (filaBateria.visibility == View.VISIBLE)
                 filaBateria.animate().alpha(0f).setDuration(200).withEndAction { filaBateria.visibility = View.GONE }.start()
@@ -401,6 +415,55 @@ class MainActivity : Activity() {
     }
 
     private var estadoAntes: Protocolo.Estado? = null
+
+    /** Pasa el estado de la lonchera a su pantalla copiada */
+    private fun pintarPantalla(st: Protocolo.Status, enVivo: Boolean, cuando: Long) {
+        val f = st.enFahrenheit
+        val consigna = prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C).let { if (f) Math.round(it * 9f / 5f + 32f) else it }
+        val rayas = when {
+            st.bateriaCruda in 1..4 -> st.bateriaCruda
+            else -> ((st.bateria + 12) / 25).coerceIn(0, 4)
+        }
+        pantalla.enVivo = enVivo
+        pantalla.datos = when (st.estado) {
+            Protocolo.Estado.PROGRAMADO -> PantallaLonchera.Datos(alarma = true, minutos = st.minutosProgramados,
+                timerMin = st.horaComidaMin, temperatura = consigna, fahrenheit = f, rayas = rayas, bloqueada = st.bloqueada)
+            Protocolo.Estado.CALENTANDO, Protocolo.Estado.MANTENER -> PantallaLonchera.Datos(calentando = true,
+                minutos = st.minutosRestantes, temperatura = st.temperatura, fahrenheit = f, rayas = rayas, bloqueada = st.bloqueada)
+            Protocolo.Estado.APAGADA -> PantallaLonchera.Datos(apagada = true)
+            else -> PantallaLonchera.Datos(temperatura = st.temperatura, fahrenheit = f, rayas = rayas, bloqueada = st.bloqueada)
+        }
+        txtPantalla.text = if (enVivo) L.t("En vivo", "Live") else
+            L.t("Sin conexión · última actualización: ", "Offline · last update: ") + Avisos.horaTexto(this, cuando)
+        txtPantalla.setTextColor(if (enVivo) t.verde else t.suave)
+        txtPantalla.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (enVivo) redondo(t.verde, dp(4).toFloat()).apply { setBounds(0, 0, dp(8), dp(8)) } else null, null, null, null)
+        txtPantalla.compoundDrawablePadding = dp(6)
+    }
+
+    /** Guarda la última foto de la pantalla para mostrarla sin conexión */
+    private fun guardarFoto(st: Protocolo.Status) {
+        val v = listOf(st.codigo, st.minutosRestantes, st.temperatura, st.horaComidaMin, st.bateria, if (st.cargando) 1 else 0,
+            st.banderas, st.minutosProgramados, st.bateriaCruda).joinToString(",")
+        prefs.edit().putString("foto_pantalla", v).putLong("foto_cuando", System.currentTimeMillis()).apply()
+    }
+
+    private fun fotoGuardada(): Protocolo.Status? {
+        val v = prefs.getString("foto_pantalla", null)?.split(",")?.mapNotNull { it.toIntOrNull() } ?: return null
+        if (v.size < 9) return null
+        return Protocolo.Status(Protocolo.estadoDe(v[0]), v[0], v[1], v[2], v[3], v[4], v[5] == 1, v[6], v[7], v[8])
+    }
+
+    private fun pintarPantallaSinConexion() {
+        val f = fotoGuardada()
+        if (f == null) {
+            pantalla.enVivo = false
+            pantalla.datos = PantallaLonchera.Datos(rayas = 0)
+            txtPantalla.text = L.t("Conecta la lonchera para ver su pantalla", "Connect the lunch box to see its screen")
+            txtPantalla.setTextColor(t.suave)
+            txtPantalla.setCompoundDrawables(null, null, null, null)
+        } else pintarPantalla(f, false, prefs.getLong("foto_cuando", 0L))
+    }
 
     private fun horaMs(ms: Long): Int {
         val c = Calendar.getInstance().apply { timeInMillis = ms }
@@ -602,6 +665,8 @@ class MainActivity : Activity() {
             Avisos.avisarComidaLista(this)
         }
         sincronizarTrabajo(s)
+        guardarFoto(s)
+        pintarPantalla(s, lonchera.conexion == Lonchera.Conexion.CONECTADO, System.currentTimeMillis())
         anillo.sufijo = ""
         colores(false)
         btnRojo()
