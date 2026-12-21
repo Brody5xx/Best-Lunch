@@ -41,6 +41,10 @@ class Lonchera(private val ctx: Context) {
     var alEncontrar: ((Encontrado) -> Unit)? = null
     var alRegistro: ((String) -> Unit)? = null
     var alFallarBusqueda: (() -> Unit)? = null
+    /** (modo, aceptado): respuesta a un comando de trabajo. modo -1 = era la hora */
+    var alResponder: ((Int, Boolean) -> Unit)? = null
+    /** comandos 0x40 enviados que esperan respuesta, en orden (modo, o -1 si era la hora) */
+    private val pendientes = ArrayDeque<Int>()
 
     var conexion = Conexion.DESCONECTADO
         private set
@@ -150,6 +154,7 @@ class Lonchera(private val ctx: Context) {
         gatt = null
         chEscribe = null
         synchronized(cola) { cola.clear(); escribiendo = false }
+        synchronized(pendientes) { pendientes.clear() }
     }
 
     private fun reintentar() {
@@ -254,6 +259,12 @@ class Lonchera(private val ctx: Context) {
         ultimoRecibido = v.copyOf()
         ultimoRecibidoMs = ahora
         log("<- " + Protocolo.hex(v))
+        Protocolo.respuesta40(v)?.let { ok ->
+            val modo = synchronized(pendientes) { pendientes.removeFirstOrNull() } ?: -1
+            if (!ok) log("   (la lonchera RECHAZÓ el comando" + (if (modo >= 0) " de trabajo, modo $modo)" else ")"))
+            main.post { alResponder?.invoke(modo, ok) }
+            return
+        }
         val st = Protocolo.leer(v) ?: return
         ultimoEstado = st
         main.post { alRecibirEstado?.invoke(st) }
@@ -281,6 +292,8 @@ class Lonchera(private val ctx: Context) {
             escribiendo = true
         }
         log("-> " + Protocolo.hex(b))
+        if (b.size > 3 && b[1] == 0x40.toByte())
+            synchronized(pendientes) { pendientes.addLast(if (b[2] == 0x00.toByte()) b[3].toInt() else -1) }
         val ok = try {
             if (Build.VERSION.SDK_INT >= 33) {
                 g.writeCharacteristic(c, b, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS

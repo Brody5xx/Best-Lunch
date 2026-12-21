@@ -74,7 +74,7 @@ object Protocolo {
         trabajo(MODO_PROGRAMADO, tempC, min.coerceIn(MIN_CALENTAR, MAX_CALENTAR), horaComidaMin)
     fun parar() = trabajo(MODO_PARAR, 0, 0, 0)
 
-    enum class Estado { LISTO, MANTENER, CALENTANDO, PROGRAMADO, PAUSA, FALLA, DESCONOCIDO }
+    enum class Estado { LISTO, MANTENER, CALENTANDO, PROGRAMADO, PAUSA, FALLA, APAGADA, DESCONOCIDO }
 
     data class Status(
         val estado: Estado,
@@ -97,14 +97,22 @@ object Protocolo {
     /** La lonchera manda 1..4 rayitas (cada una 25%) o un porciento directo */
     fun bateriaPorciento(v: Int) = if (v in 1..4) v * 25 else v.coerceIn(0, 100)
 
+    /** Igual que la app original: 0 lista, 1 mantener, 2 calentando, 3 programada, 5 falla, 6 apagada, 10 pausa */
     fun estadoDe(c: Int) = when (c) {
-        0 -> Estado.LISTO
+        0, 4 -> Estado.LISTO
         1 -> Estado.MANTENER
         2 -> Estado.CALENTANDO
         3 -> Estado.PROGRAMADO
-        5, 6 -> Estado.PAUSA
-        10 -> Estado.FALLA
-        else -> Estado.DESCONOCIDO
+        5 -> Estado.FALLA
+        6 -> Estado.APAGADA
+        10 -> Estado.PAUSA
+        else -> Estado.LISTO
+    }
+
+    /** Respuesta corta a un comando 0x40: 02 40 00 RR CHK 03 -> RR 01 = aceptado, 00 = rechazado */
+    fun respuesta40(b: ByteArray): Boolean? {
+        if (b.size != 6 || b[0] != 0x02.toByte() || b[1] != 0x40.toByte() || b[5] != 0x03.toByte()) return null
+        return b[3].toInt() != 0
     }
 
     /** Lee la respuesta de estado de la lonchera (15 bytes) */

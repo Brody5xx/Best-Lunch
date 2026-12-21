@@ -71,6 +71,7 @@ class MainActivity : Activity() {
         lonchera.alCambiarConexion = { mostrarConexion(it) }
         lonchera.alRecibirEstado = { mostrarEstado(it) }
         lonchera.alRegistro = { anotar(it) }
+        lonchera.alResponder = { modo, ok -> respuestaTrabajo(modo, ok) }
         lonchera.alEncontrar = { agregarEncontrado(it) }
 
         mostrarConexion(Lonchera.Conexion.DESCONECTADO)
@@ -640,6 +641,13 @@ class MainActivity : Activity() {
                 anillo.activo = false
                 marcarModo(0)
             }
+            Protocolo.Estado.APAGADA -> {
+                anillo.titulo = L.t("Apagada", "Off")
+                anillo.subtitulo = L.t("Toca el botón de encender", "Tap the power button")
+                anillo.activo = false
+                anillo.ponerProgreso(0f)
+                marcarModo(0)
+            }
             Protocolo.Estado.DESCONOCIDO -> {
                 anillo.titulo = "?"
                 anillo.subtitulo = L.t("Estado", "State") + " ${s.codigo}"
@@ -722,7 +730,69 @@ class MainActivity : Activity() {
         }
     }
 
+    /** La lonchera contestó a un comando de trabajo */
+    private fun respuestaTrabajo(modo: Int, ok: Boolean) {
+        if (modo < 0) return       // era la respuesta a la hora, no al trabajo
+        if (enPrueba) { anotar("   PRUEBA: modo $modo -> " + if (ok) "ACEPTADO" else "RECHAZADO"); return }
+        if (!ok && modo != Protocolo.MODO_PARAR) {
+            anillo.removeCallbacks(revisarAceptado)
+            anotar("Rechazado: modo $modo")
+            rechazado()
+        }
+    }
+
+    private fun rechazado() {
+        Avisos.olvidarComida(this)
+        Avisos.borrarPlan(this)
+        lonchera.ultimoEstado?.let { mostrarEstado(it) } ?: pintarTrabajo()
+        val h = Hoja(this, t, L.t("La lonchera no lo aceptó", "The lunch box didn't accept it"),
+            L.t("Pitó pero no guardó el trabajo. Mándame lo que dice Ajustes → Diagnóstico para revisarlo.",
+                "It beeped but didn't save the job. Send what Settings → Diagnostics says."))
+        h.botones(null, L.t("Entendido", "Got it")) { h.cerrar() }
+        h.mostrar()
+    }
+
     /** Si 6 segundos después la lonchera sigue sin hacer nada, no lo aceptó */
+    private var enPrueba = false
+
+    /** Prueba cada función unos segundos (siempre la detiene) y anota qué acepta la lonchera */
+    private fun hacerPrueba() {
+        if (!conectada()) return
+        enPrueba = true
+        anillo.removeCallbacks(revisarAceptado)
+        val c = Calendar.getInstance()
+        val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        fun comida(mas: Int) = (ahoraMin + mas) % 1440
+        val pasos = listOf<Pair<String, () -> ByteArray>>(
+            "1 Mantener caliente 60C" to { Protocolo.mantenerCaliente() },
+            "2 Calentar 20 min 90C" to { Protocolo.calentar(20, 90) },
+            "3 Minutero comida en 2 h, 30 min, 90C" to { Protocolo.programado(30, 90, comida(120)) },
+            "4 Minutero comida en 50 min (empieza en 20)" to { Protocolo.programado(30, 90, comida(50)) },
+            "5 Minutero 2 h con temperatura en F (194)" to {
+                val m = comida(120); Protocolo.paquete(0x40, intArrayOf(0, 3, 194, 30, 0, m and 0xFF, m shr 8)) },
+            "6 Minutero 2 h, 20 min, 75C" to { Protocolo.programado(20, 75, comida(120)) }
+        )
+        aviso(L.t("Haciendo la prueba (unos 40 segundos)...", "Running the test (about 40 seconds)..."))
+        anotar("===== PRUEBA ===== hora del teléfono " + hora(ahoraMin))
+        lonchera.sincronizarHora()
+        var retraso = 1500L
+        for ((nombre, cmd) in pasos) {
+            anillo.postDelayed({ anotar("PRUEBA $nombre"); lonchera.enviar(cmd()) }, retraso)
+            anillo.postDelayed({ lonchera.enviar(Protocolo.pedirEstado()) }, retraso + 2000)
+            anillo.postDelayed({ lonchera.enviar(Protocolo.parar()) }, retraso + 4000)
+            retraso += 6500
+        }
+        anillo.postDelayed({
+            lonchera.enviar(Protocolo.parar())
+            enPrueba = false
+            anotar("===== FIN DE LA PRUEBA =====")
+            val h = Hoja(this, t, L.t("Prueba terminada", "Test finished"),
+                L.t("La lonchera quedó detenida. Abre Diagnóstico, toca Copiar y mándamelo.", "The lunch box is stopped. Open Diagnostics, tap Copy and send it."))
+            h.botones(null, L.t("Abrir diagnóstico", "Open diagnostics")) { h.cerrar(); diagnostico() }
+            h.mostrar()
+        }, retraso + 1000)
+    }
+
     private val revisarAceptado = Runnable {
         val st = lonchera.ultimoEstado
         if (lonchera.conexion == Lonchera.Conexion.CONECTADO && st != null && st.estado == Protocolo.Estado.LISTO) {
@@ -1420,6 +1490,9 @@ class MainActivity : Activity() {
             background = redondo(t.fondo, dp(18).toFloat())
             setPadding(dp(14), dp(12), dp(14), dp(12))
         })
+        if (lonchera.conexion == Lonchera.Conexion.CONECTADO) h.agregar(h.boton(L.t("Hacer prueba de funciones", "Run function test"), false) {
+            h.cerrar(); hacerPrueba()
+        }.apply { minHeight = dp(52) }, 12)
         h.botones(L.t("Cerrar", "Close"), L.t("Copiar", "Copy")) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Best-Lunch", registro.joinToString("\n")))
