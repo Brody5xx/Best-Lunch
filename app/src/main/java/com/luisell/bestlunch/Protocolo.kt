@@ -55,9 +55,17 @@ object Protocolo {
         return paquete(0x40, intArrayOf(0x01, bajo(m), alto(m), s, if (fahrenheit) 1 else 0, 0, 0))
     }
 
-    /** Programa un trabajo: modo, temperatura (°C), duración y hora de comida (minutos del día) */
+    /**
+     * true si la lonchera está en °F. La lonchera espera la temperatura en SU unidad:
+     * en °F hay que mandar 167..212, no 75..100 (si no, pita pero no acepta el trabajo).
+     */
+    @Volatile var fahrenheit = false
+
+    fun aUnidad(tempC: Int) = if (fahrenheit && tempC > 0) Math.round(tempC * 9f / 5f + 32f) else tempC
+
+    /** Programa un trabajo: modo, temperatura (en °C; se convierte sola), duración y hora de comida (minutos del día) */
     fun trabajo(modo: Int, tempC: Int, duracionMin: Int, horaComidaMin: Int): ByteArray =
-        paquete(0x40, intArrayOf(0x00, modo, tempC, bajo(duracionMin), alto(duracionMin), bajo(horaComidaMin), alto(horaComidaMin)))
+        paquete(0x40, intArrayOf(0x00, modo, aUnidad(tempC) and 0xFF, bajo(duracionMin), alto(duracionMin), bajo(horaComidaMin), alto(horaComidaMin)))
 
     fun mantenerCaliente() = trabajo(MODO_MANTENER, MANTENER_TEMP_C, MANTENER_MIN, 0)
     fun calentar(min: Int, tempC: Int) = trabajo(MODO_CALENTAR, tempC, min.coerceIn(MIN_CALENTAR, MAX_CALENTAR), 0)

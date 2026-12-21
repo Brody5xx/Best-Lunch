@@ -44,7 +44,9 @@ class Lonchera(private val ctx: Context) {
 
     var conexion = Conexion.DESCONECTADO
         private set
-    var fahrenheit = false
+    var fahrenheit: Boolean
+        get() = Protocolo.fahrenheit
+        set(v) { Protocolo.fahrenheit = v }
     var ultimoEstado: Protocolo.Status? = null
         private set
 

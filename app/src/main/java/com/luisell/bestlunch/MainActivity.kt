@@ -693,6 +693,28 @@ class MainActivity : Activity() {
         aviso(okTexto)
         // pedir el estado enseguida para ver el cambio
         anillo.postDelayed({ lonchera.enviar(Protocolo.pedirEstado()) }, 600)
+        anillo.postDelayed({ lonchera.enviar(Protocolo.pedirEstado()) }, 2500)
+        // ¿la lonchera aceptó el trabajo? (calentar o minutero)
+        val modo = if (b.size > 3 && b[1] == 0x40.toByte() && b[2] == 0x00.toByte()) b[3].toInt() else -1
+        if (modo == Protocolo.MODO_CALENTAR || modo == Protocolo.MODO_PROGRAMADO) {
+            anillo.removeCallbacks(revisarAceptado)
+            anillo.postDelayed(revisarAceptado, 6000)
+        }
+    }
+
+    /** Si 6 segundos después la lonchera sigue sin hacer nada, no lo aceptó */
+    private val revisarAceptado = Runnable {
+        val st = lonchera.ultimoEstado
+        if (lonchera.conexion == Lonchera.Conexion.CONECTADO && st != null && st.estado == Protocolo.Estado.LISTO) {
+            anotar("La lonchera no aceptó el trabajo (sigue en Lista)")
+            Avisos.olvidarComida(this)
+            mostrarEstado(st)
+            val h = Hoja(this, t, L.t("La lonchera no lo aceptó", "The lunch box didn't accept it"),
+                L.t("Pitó pero no guardó el trabajo. Revisa que la lonchera esté encendida y sin bloqueo, y vuelve a intentarlo. Si sigue pasando, mándame lo que dice Ajustes → Diagnóstico.",
+                    "It beeped but didn't save the job. Make sure it's on and unlocked, then try again. If it keeps happening, send what Settings → Diagnostics says."))
+            h.botones(null, L.t("Entendido", "Got it")) { h.cerrar() }
+            h.mostrar()
+        }
     }
 
     /** Pide permiso de notificaciones (Android 13+) la primera vez que se usa */

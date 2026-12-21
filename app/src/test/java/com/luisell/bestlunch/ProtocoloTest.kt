@@ -6,6 +6,16 @@ import org.junit.Test
 class ProtocoloTest {
     private fun h(b: ByteArray) = Protocolo.hex(b)
 
+    @Test fun fahrenheit() {
+        Protocolo.fahrenheit = true
+        try {
+            // 90 °C = 194 °F (0xC2); mantener caliente 60 °C = 140 °F (0x8C)
+            assertEquals("02 40 00 02 C2 1E 00 00 00 78 03", h(Protocolo.calentar(30, 90)))
+            assertEquals("02 40 00 01 8C 78 00 00 00 1F 03", h(Protocolo.mantenerCaliente()))
+            assertEquals("02 40 00 00 00 00 00 00 00 1A 03", h(Protocolo.parar()))
+        } finally { Protocolo.fahrenheit = false }
+    }
+
     @Test fun comandos() {
         assertEquals("02 51 0B 03", h(Protocolo.pedirEstado()))
         assertEquals("02 53 04 0D 03", h(Protocolo.encender()))
