@@ -1024,55 +1024,74 @@ class MainActivity : Activity() {
         val minutos = selector(Protocolo.MIN_CALENTAR, Protocolo.MAX_CALENTAR, prefs.getInt("min_calentar", 30)) { "$it min" }
         val temp = selector(Protocolo.TEMP_MIN_C, Protocolo.TEMP_MAX_C, prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C)) { grados(it) }
 
-        // ruedita de horas (cada 5 minutos) de la sección elegida
-        val rueda = NumberPicker(this).apply {
-            wrapSelectorWheel = false
-            descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
-            if (Build.VERSION.SDK_INT >= 29) textColor = t.texto
-        }
+        // ruedita de horas (cada 5 minutos) con íconos
+        val rueda = RuedaHoras(this, t)
+        val verde = t.verde
         val info = TextView(this).apply {
             textSize = 14f
             setTextColor(t.texto)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(10))
+            setPadding(dp(8), dp(6), dp(8), dp(4))
+            compoundDrawablePadding = dp(4)
         }
         var seccion = 0
         var lista: List<Turno> = emptyList()
 
+        /** La lonchera guarda seguro su minutero con la comida a 75 min o más (prueba real) */
+        fun laGuarda(ms: Long) = ms - System.currentTimeMillis() >= Avisos.MINUTERO_SEGURO_MIN * 60_000L
+
         fun explicar() {
-            val tr = lista.getOrNull(rueda.value) ?: run { info.text = ""; return }
+            val tr = lista.getOrNull(rueda.valor) ?: run { info.text = ""; return }
             val inicio = tr.ms - minutos.value * 60_000L
             val faltan = tr.ms - System.currentTimeMillis()
             val hastaInicio = inicio - System.currentTimeMillis()
             val linea1 = L.t("Empieza a calentar a las ", "Starts heating at ") + hora(horaMs(inicio)) +
                 (if (hastaInicio > 60_000L) " (" + L.t("en ", "in ") + duracion(hastaInicio) + ")" else "")
+            val guarda = laGuarda(tr.ms)
             val linea2 = when {
-                faltan > Protocolo.MAX_PROGRAMADO_MIN * 60_000L -> "\n" + L.t("La app se lo manda sola a la lonchera a las ", "The app sends it to the lunch box at ") +
+                faltan > Protocolo.MAX_PROGRAMADO_MIN * 60_000L -> L.t("La lonchera lo guarda. La app se lo manda a las ", "The lunch box stores it. The app sends it at ") +
                     hora(horaMs(tr.ms - Avisos.VENTANA_MIN * 60_000L))
-                faltan < Avisos.MINUTERO_MIN_MIN * 60_000L -> "\n" + L.t("Se lo mando a la lonchera. Si no lo acepta por estar tan cerca, la app la prende sola.", "Sent to the lunch box. If it refuses (too soon), the app turns it on itself.")
-                else -> "\n" + L.t("La lonchera lo recibe ahora mismo", "The lunch box gets it right now")
+                guarda -> L.t("La lonchera lo guarda y sale en su pantalla", "The lunch box stores it and shows it")
+                else -> L.t("Muy cerca para la lonchera: la app la prende a las ", "Too soon for the lunch box: the app turns it on at ") + hora(horaMs(inicio))
             }
-            info.text = linea1 + linea2
+            info.text = linea1 + "\n" + linea2
+            info.setCompoundDrawablesRelativeWithIntrinsicBounds(null, icono(if (guarda) R.drawable.ic_guardado else R.drawable.ic_rayo,
+                if (guarda) verde else t.naranja)?.apply { setBounds(0, 0, dp(26), dp(26)) }, null, null)
         }
 
         fun cargar(sec: Int, buscarMin: Int?) {
-            val anterior = lista.getOrNull(rueda.value)?.ms
+            val anterior = lista.getOrNull(rueda.valor)?.ms
             lista = turnos(sec, minutos.value)
-            rueda.displayedValues = null
-            if (lista.isEmpty()) {
-                rueda.minValue = 0; rueda.maxValue = 0
-                rueda.displayedValues = arrayOf(L.t("Sin horas", "No times"))
-                info.text = L.t("No hay horas en esta sección", "No times in this section")
-                return
+            rueda.items = lista.map {
+                if (laGuarda(it.ms)) RuedaHoras.Item(it.texto, R.drawable.ic_guardado, verde)
+                else RuedaHoras.Item(it.texto, R.drawable.ic_rayo, t.naranja)
             }
-            rueda.minValue = 0
-            rueda.maxValue = lista.size - 1
-            rueda.displayedValues = lista.map { it.texto }.toTypedArray()
+            if (lista.isEmpty()) { info.text = L.t("No hay horas en esta sección", "No times in this section"); info.setCompoundDrawables(null, null, null, null); return }
             var idx = 0
             if (anterior != null) idx = lista.indexOfFirst { it.ms == anterior }.coerceAtLeast(0)
             if (buscarMin != null) lista.indexOfFirst { horaMs(it.ms) == buscarMin }.let { if (it >= 0) idx = it }
-            rueda.value = idx
+            rueda.ponerValor(idx)
             explicar()
+        }
+
+        // leyenda de los dos íconos
+        fun leyendaItem(ic: Int, color: Int, txt: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(ic); imageTintList = ColorStateList.valueOf(color)
+                background = redondo((color and 0x00FFFFFF) or 0x30000000, dp(12).toFloat())
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(TextView(this@MainActivity).apply { text = txt; textSize = 12f; setTextColor(t.suave); setPadding(dp(6), 0, 0, 0) })
+        }
+        val leyenda = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(8))
+            addView(leyendaItem(R.drawable.ic_guardado, verde, L.t("La lonchera lo guarda", "Lunch box stores it")))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(dp(14), 1))
+            addView(leyendaItem(R.drawable.ic_rayo, t.naranja, L.t("La app la prende", "App turns it on")))
         }
 
         // sección donde cae la última hora usada
@@ -1084,15 +1103,16 @@ class MainActivity : Activity() {
         val tabs = segmentos(listOf(L.t("Próximas 5 h", "Next 5 h"), L.t("Más tarde", "Later today"), L.t("Mañana", "Tomorrow")), seccion) { k ->
             seccion = k
             rueda.alpha = 0f
+            rueda.translationY = dp(14).toFloat()
             cargar(k, null)
-            rueda.animate().alpha(1f).setDuration(220).start()
+            rueda.animate().alpha(1f).translationY(0f).setDuration(260).start()
         }
         // si ya no quedan horas hoy después de 5 h, esa pestaña se ve apagada
         @Suppress("UNCHECKED_CAST")
         (tabs.tag as List<TextView>)[1].let { tv -> if (turnos(1, minutos.value).isEmpty()) { tv.isEnabled = false; tv.alpha = 0.35f } }
 
         cargar(seccion, if (guardada >= 0) guardada else null)
-        rueda.setOnValueChangedListener { v, _, _ -> v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); explicar() }
+        rueda.alCambiar = { explicar() }
         minutos.setOnValueChangedListener { v, _, _ -> v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); cargar(seccion, null) }
 
         val h = Hoja(this, t, L.t("Minutero", "Timer"), L.t("La comida estará lista a la hora que elijas", "Your meal will be ready at the time you pick"))
@@ -1101,10 +1121,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(rueda, LinearLayout.LayoutParams(-1, -2))
             addView(info)
+            addView(leyenda)
         }), 12)
         h.agregar(dosCajas(caja(L.t("Calentar", "Heat for"), minutos), caja(L.t("Temperatura", "Temperature"), temp)), 12)
         h.botones(L.t("Cancelar", "Cancel"), L.t("Programar", "Schedule")) {
-            val tr = lista.getOrNull(rueda.value) ?: return@botones
+            val tr = lista.getOrNull(rueda.valor) ?: return@botones
             val faltan = ((tr.ms - System.currentTimeMillis()) / 60_000L).toInt()
             if (faltan < minutos.value + 3) {
                 aviso(L.t("No da tiempo de calentar antes de esa hora", "Not enough time to heat before then"))

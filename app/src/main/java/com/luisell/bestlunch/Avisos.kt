@@ -245,6 +245,9 @@ object Avisos {
      */
     const val MINUTERO_MIN_MIN = 60
 
+    /** Con la comida a esto o más, la lonchera seguro acepta su minutero (75 min aceptado en la prueba) */
+    const val MINUTERO_SEGURO_MIN = 75
+
     fun guardarPlan(c: Context, plan: Plan) {
         prefs(c).edit()
             .putBoolean("plan_diario", false)
