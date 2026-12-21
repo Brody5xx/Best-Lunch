@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var bateria: Bateria
     private lateinit var txtBateria: TextView
     private lateinit var filaBateria: LinearLayout
+    private lateinit var candado: ImageView
     private lateinit var btnConectar: TextView
     private lateinit var btnEncender: ImageView
     private lateinit var anillo: Anillo
@@ -172,6 +173,18 @@ class MainActivity : Activity() {
         }
         filaBateria.addView(txtBateria)
         filaInfo.addView(filaBateria, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        // candado: la lonchera tiene los botones bloqueados
+        candado = ImageView(this).apply {
+            setImageResource(R.drawable.ic_candado)
+            imageTintList = ColorStateList.valueOf(t.naranja)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = redondo(t.anilloFondo, dp(14).toFloat())
+            visibility = View.GONE
+            setOnClickListener {
+                aviso(L.t("Los botones de la lonchera están bloqueados. La app la sigue controlando.", "The lunch box buttons are locked. The app can still control it."))
+            }
+        }
+        filaInfo.addView(candado, LinearLayout.LayoutParams(dp(30), dp(30)).apply { leftMargin = dp(8) })
         tarjeta.addView(filaInfo)
         btnConectar = TextView(this).apply {
             gravity = Gravity.CENTER
@@ -346,6 +359,7 @@ class MainActivity : Activity() {
             if (filaBateria.visibility == View.VISIBLE)
                 filaBateria.animate().alpha(0f).setDuration(200).withEndAction { filaBateria.visibility = View.GONE }.start()
             bateriaAntes = -1
+            candado.visibility = View.GONE
             anillo.titulo = "--"
             anillo.sufijo = ""
             anillo.subtitulo = info
@@ -582,6 +596,12 @@ class MainActivity : Activity() {
         btnRojo()
         txtInfo.text = if (s.cargando) L.t("Conectada · cargando", "Connected · charging") else L.t("Conectada", "Connected")
         mostrarBateria(s.bateria, s.cargando)
+        val bloq = s.bloqueada
+        if (bloq && candado.visibility != View.VISIBLE) {
+            candado.visibility = View.VISIBLE
+            candado.scaleX = 0f; candado.scaleY = 0f
+            candado.animate().scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start()
+        } else if (!bloq) candado.visibility = View.GONE
 
         val tr = Avisos.trabajo(this)
         when (s.estado) {
