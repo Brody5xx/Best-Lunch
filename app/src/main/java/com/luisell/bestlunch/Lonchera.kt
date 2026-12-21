@@ -123,7 +123,11 @@ class Lonchera(private val ctx: Context) {
 
     // ---------- Conectar ----------
 
-    fun conectar(dir: String) {
+    /** esperar = true: Android se conecta solo en cuanto la lonchera esté cerca (sin límite de tiempo) */
+    private var esperar = false
+
+    fun conectar(dir: String, esperarCerca: Boolean = false) {
+        esperar = esperarCerca
         pararBusqueda()
         val dev = try { adapter?.getRemoteDevice(dir) } catch (_: Exception) { null } ?: return
         direccion = dir
@@ -137,8 +141,8 @@ class Lonchera(private val ctx: Context) {
         cambiar(Conexion.CONECTANDO)
         log("Conectando a ${dev.address}")
         gatt = if (Build.VERSION.SDK_INT >= 23)
-            dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE)
-        else dev.connectGatt(ctx, false, gattCb)
+            dev.connectGatt(ctx, esperar, gattCb, BluetoothDevice.TRANSPORT_LE)
+        else dev.connectGatt(ctx, esperar, gattCb)
     }
 
     fun desconectar() {

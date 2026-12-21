@@ -56,10 +56,16 @@ class ServicioEnvio : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Registro.anotar(this, "[fondo] Servicio iniciado")
         Avisos.crearCanales(this)
+        val p = Avisos.plan(this)
+        val comida = p?.let { Avisos.horaTexto(this, it.comidaMs) } ?: ""
         val n = Notification.Builder(this, Avisos.CANAL_TRABAJO)
             .setSmallIcon(R.drawable.ic_noti)
-            .setContentTitle(L.t("Programando la lonchera", "Setting up the lunch box"))
-            .setContentText(L.t("Mandando el minutero...", "Sending the timer..."))
+            .setContentTitle(L.t("Esperando la lonchera", "Waiting for the lunch box"))
+            .setContentText(L.t("Para la comida de las $comida. Acerca el teléfono a la lonchera.", "For the $comida meal. Bring the phone near the lunch box."))
+            .setStyle(Notification.BigTextStyle().bigText(
+                L.t("Para la comida de las $comida. En cuanto el teléfono esté cerca de la lonchera se la programo sola.",
+                    "For the $comida meal. As soon as the phone is near the lunch box I'll set it up.")))
+            .setOngoing(true)
             .build()
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(Avisos.ID_TRABAJO, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -69,7 +75,10 @@ class ServicioEnvio : Service() {
             fallo(); return START_NOT_STICKY
         }
         enviar()
-        main.postDelayed({ if (!terminado) fallo() }, 60_000)
+        // espera a la lonchera hasta el último momento en que todavía sirve
+        val espera = ((p?.limiteMs ?: 0L) - System.currentTimeMillis()).coerceAtLeast(60_000L)
+        Registro.anotar(this, "[fondo] Esperando a la lonchera hasta las " + Avisos.horaTexto(this, System.currentTimeMillis() + espera))
+        main.postDelayed({ if (!terminado) fallo() }, espera)
         return START_NOT_STICKY
     }
 
@@ -102,18 +111,33 @@ class ServicioEnvio : Service() {
         l.fahrenheit = fahrenheit
         l.alRegistro = { Registro.anotar(this, "[fondo] $it") }
         propia = l
+        l.alResponder = { modo, ok -> if (modo >= 0 && !ok) { rechazado = true; Registro.anotar(this, "[fondo] La lonchera rechazó el modo $modo") } }
         l.alCambiarConexion = { estado ->
             if (estado == Lonchera.Conexion.CONECTADO && !terminado) {
-                l.enviar(comando(plan))
+                // si mientras tanto la app abierta ya lo mandó, no hace falta repetir
+                val vigente = Avisos.plan(this)
+                if (vigente == null) { terminado = true; Registro.anotar(this, "[fondo] Ya estaba programada"); terminar() } else {
+                Registro.anotar(this, "[fondo] Lonchera encontrada, mandando")
+                l.enviar(comando(vigente))
                 main.postDelayed({ listo() }, 2500)
+                }
             }
         }
-        l.conectar(dir)
+        l.conectar(dir, esperarCerca = true)
     }
+
+    private var rechazado = false
 
     private fun listo() {
         terminado = true
         val plan = Avisos.plan(this)
+        if (rechazado && plan != null && !plan.encender && System.currentTimeMillis() < plan.comidaMs - plan.minutos * 60_000L - 60_000L) {
+            // la lonchera no aceptó su minutero: la app la prende sola a la hora de empezar
+            Avisos.guardarPlan(this, Avisos.Plan(plan.comidaMs, plan.minutos, plan.tempC, encender = true))
+            Registro.anotar(this, "[fondo] Plan B: la app la prende a las " + Avisos.horaTexto(this, plan.comidaMs - plan.minutos * 60_000L))
+            terminar()
+            return
+        }
         Registro.anotar(this, "[fondo] Listo")
         if (plan?.encender == true) Avisos.avisarPrendida(this, plan.minutos)
         Avisos.borrarPlan(this)
@@ -127,16 +151,21 @@ class ServicioEnvio : Service() {
     private fun fallo() {
         if (terminado) return
         terminado = true
-        Registro.anotar(this, "[fondo] FALLÓ: no se pudo conectar con la lonchera")
+        Registro.anotar(this, "[fondo] No encontré la lonchera a tiempo")
         val plan = Avisos.plan(this)
-        // reintentar en 5 minutos mientras todavía dé tiempo de calentar
-        val reintento = if (plan?.encender == true) 2 * 60_000L else 5 * 60_000L
-        val limite = if (plan?.encender == true) plan.comidaMs - 5 * 60_000L else (plan?.let { it.comidaMs - it.minutos * 60_000L } ?: 0L)
-        if (plan != null && System.currentTimeMillis() + reintento < limite) {
-            Avisos.programar(this, Avisos.TIPO_ENVIAR, System.currentTimeMillis() + reintento)
+        val ahora = System.currentTimeMillis()
+        if (plan != null && !plan.encender && ahora < plan.comidaMs - plan.minutos * 60_000L - 60_000L) {
+            // plan B: a la hora de empezar, la app intenta prenderla con "Calentar"
+            Avisos.guardarPlan(this, Avisos.Plan(plan.comidaMs, plan.minutos, plan.tempC, encender = true))
+            val inicio = Avisos.horaTexto(this, plan.comidaMs - plan.minutos * 60_000L)
+            Avisos.notificar(this, Avisos.ID_FALLO, L.t("No pude programar la lonchera", "Couldn't set up the lunch box"),
+                L.t("El teléfono no estuvo cerca. Si está cerca a las $inicio, la app la prende sola. Si no, prográmala desde la lonchera.",
+                    "The phone wasn't nearby. If it's near at $inicio, the app will turn it on. Otherwise set it on the lunch box."))
         } else {
-            Avisos.notificar(this, Avisos.ID_FALLO, L.t("No se pudo programar la lonchera", "Couldn't set up the lunch box"),
-                L.t("Abre Best-Lunch cerca de la lonchera para mandar el minutero.", "Open Best-Lunch near the lunch box to send the timer."))
+            Avisos.notificar(this, Avisos.ID_FALLO, L.t("No se pudo calentar la comida", "Couldn't heat your meal"),
+                L.t("El teléfono no estuvo cerca de la lonchera a tiempo.", "The phone wasn't near the lunch box in time."))
+            Avisos.borrarPlan(this)
+            Avisos.olvidarComida(this)
         }
         terminar()
     }

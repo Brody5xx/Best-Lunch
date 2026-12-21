@@ -28,8 +28,8 @@ object Avisos {
     const val ID_CASI = 5
     const val MINUTOS_ANTES = 5
 
-    /** La lonchera solo acepta minuteros de hasta 5 horas; la app manda los más lejanos 4 h 30 antes */
-    const val VENTANA_MIN = 4 * 60 + 30
+    /** La lonchera solo acepta minuteros de hasta 5 horas; la app empieza a intentar 4 h 55 antes */
+    const val VENTANA_MIN = 4 * 60 + 55
 
     private fun prefs(c: Context) = c.getSharedPreferences("best_lunch", Context.MODE_PRIVATE)
 
@@ -235,6 +235,8 @@ object Avisos {
      */
     data class Plan(val comidaMs: Long, val minutos: Int, val tempC: Int, val encender: Boolean = false) {
         val envioMs get() = if (encender) comidaMs - minutos * 60_000L else comidaMs - VENTANA_MIN * 60_000L
+        /** Hasta cuándo se puede seguir esperando a la lonchera */
+        val limiteMs get() = if (encender) comidaMs - 5 * 60_000L else comidaMs - MINUTERO_MIN_MIN * 60_000L
     }
 
     /** Con menos de esto la lonchera rechaza el Minutero (50 min rechazado, 2 h aceptado) */
@@ -326,7 +328,9 @@ object Avisos {
             val dia = x.get(java.util.Calendar.DAY_OF_WEEK) - 1
             val ms = x.timeInMillis
             if (d.tiene(dia) && ms - d.minutos * 60_000L > ahora + 60_000L && ms > saltar) {
-                guardarPlan(c, Plan(ms, d.minutos, d.tempC))
+                // si ya falta poco, la lonchera no acepta su minutero: la app la prende sola
+                val cerca = ms - ahora < MINUTERO_MIN_MIN * 60_000L
+                guardarPlan(c, Plan(ms, d.minutos, d.tempC, encender = cerca))
                 prefs(c).edit().putBoolean("plan_diario", true).apply()
                 return ms
             }
