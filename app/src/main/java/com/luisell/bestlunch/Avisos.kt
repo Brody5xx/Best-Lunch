@@ -221,7 +221,18 @@ object Avisos {
 
     // ---------- Minutero guardado (más de 5 horas) ----------
 
-    data class Plan(val comidaMs: Long, val minutos: Int, val tempC: Int)
+    /**
+     * Plan guardado que la app manda sola más tarde.
+     *  - encender = false: a las (comida - 4 h 30) le manda el Minutero a la lonchera.
+     *  - encender = true: a la hora de empezar le manda "Calentar" (la lonchera no acepta
+     *    Minuteros con la comida a menos de ~2 horas; comprobado con la prueba).
+     */
+    data class Plan(val comidaMs: Long, val minutos: Int, val tempC: Int, val encender: Boolean = false) {
+        val envioMs get() = if (encender) comidaMs - minutos * 60_000L else comidaMs - VENTANA_MIN * 60_000L
+    }
+
+    /** Con menos de esto la lonchera rechaza el Minutero (50 min rechazado, 2 h aceptado) */
+    const val MINUTERO_MIN_MIN = 120
 
     fun guardarPlan(c: Context, plan: Plan) {
         prefs(c).edit()
@@ -229,8 +240,9 @@ object Avisos {
             .putLong("plan_comida", plan.comidaMs)
             .putInt("plan_min", plan.minutos)
             .putInt("plan_temp", plan.tempC)
+            .putBoolean("plan_encender", plan.encender)
             .apply()
-        programar(c, TIPO_ENVIAR, plan.comidaMs - VENTANA_MIN * 60_000L)
+        programar(c, TIPO_ENVIAR, plan.envioMs)
         iniciarTrabajo(c, Protocolo.MODO_PROGRAMADO, plan.minutos, plan.comidaMs)
     }
 
@@ -238,11 +250,11 @@ object Avisos {
         val p = prefs(c)
         val t = p.getLong("plan_comida", 0L)
         if (t == 0L) return null
-        return Plan(t, p.getInt("plan_min", 30), p.getInt("plan_temp", Protocolo.TEMP_DEFECTO_C))
+        return Plan(t, p.getInt("plan_min", 30), p.getInt("plan_temp", Protocolo.TEMP_DEFECTO_C), p.getBoolean("plan_encender", false))
     }
 
     fun borrarPlan(c: Context) {
-        prefs(c).edit().remove("plan_comida").remove("plan_min").remove("plan_temp").apply()
+        prefs(c).edit().remove("plan_comida").remove("plan_min").remove("plan_temp").remove("plan_encender").apply()
         cancelar(c, TIPO_ENVIAR)
     }
 

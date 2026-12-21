@@ -82,6 +82,10 @@ Comprobado con la lonchera real:
 - Cada mensaje llega dos veces seguidas.
 - Unos segundos después de recibir un comando, la lonchera bloquea sus botones sola (bit 0 del byte 10).
 
+- Respuesta a un comando 0x40: `02 40 00 01 1B 03` = aceptado, `02 40 00 00 1A 03` = rechazado.
+- El Minutero (modo 3) se rechaza si la comida está muy cerca: 50 min rechazado, 2 h aceptado. Para horas cercanas la app manda "Calentar" a la hora de empezar.
+- Estados (byte 2): 0 lista, 1 mantener, 2 calentando, 3 programada, 5 falla, 6 apagada, 10 pausa.
+
 Falta confirmar: los valores exactos de pausa, falla y deshabilitado.
 
 ## 5. Límites de seguridad que respeta la app oficial

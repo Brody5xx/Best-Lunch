@@ -72,7 +72,8 @@ class ServicioEnvio : Service() {
     private fun comando(plan: Avisos.Plan): ByteArray {
         val c = Calendar.getInstance().apply { timeInMillis = plan.comidaMs }
         val comida = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
-        return Protocolo.programado(plan.minutos, plan.tempC, comida)
+        return if (plan.encender) Protocolo.calentar(plan.minutos, plan.tempC)
+        else Protocolo.programado(plan.minutos, plan.tempC, comida)
     }
 
     private fun enviar() {
@@ -107,7 +108,10 @@ class ServicioEnvio : Service() {
         terminado = true
         val plan = Avisos.plan(this)
         Avisos.borrarPlan(this)
-        if (plan != null) Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, plan.minutos, plan.comidaMs)
+        if (plan != null) {
+            if (plan.encender) Avisos.iniciarTrabajo(this, Protocolo.MODO_CALENTAR, plan.minutos, System.currentTimeMillis() + plan.minutos * 60_000L)
+            else Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, plan.minutos, plan.comidaMs)
+        }
         terminar()
     }
 
@@ -116,8 +120,10 @@ class ServicioEnvio : Service() {
         terminado = true
         val plan = Avisos.plan(this)
         // reintentar en 5 minutos mientras todavía dé tiempo de calentar
-        if (plan != null && System.currentTimeMillis() + 5 * 60_000L < plan.comidaMs - plan.minutos * 60_000L) {
-            Avisos.programar(this, Avisos.TIPO_ENVIAR, System.currentTimeMillis() + 5 * 60_000L)
+        val reintento = if (plan?.encender == true) 2 * 60_000L else 5 * 60_000L
+        val limite = if (plan?.encender == true) plan.comidaMs - 5 * 60_000L else (plan?.let { it.comidaMs - it.minutos * 60_000L } ?: 0L)
+        if (plan != null && System.currentTimeMillis() + reintento < limite) {
+            Avisos.programar(this, Avisos.TIPO_ENVIAR, System.currentTimeMillis() + reintento)
         } else {
             Avisos.notificar(this, Avisos.ID_FALLO, L.t("No se pudo programar la lonchera", "Couldn't set up the lunch box"),
                 L.t("Abre Best-Lunch cerca de la lonchera para mandar el minutero.", "Open Best-Lunch near the lunch box to send the timer."))
