@@ -1037,8 +1037,7 @@ class MainActivity : Activity() {
         var seccion = 0
         var lista: List<Turno> = emptyList()
 
-        /** La lonchera guarda seguro su minutero con la comida a 75 min o más (prueba real) */
-        fun laGuarda(ms: Long) = ms - System.currentTimeMillis() >= Avisos.MINUTERO_SEGURO_MIN * 60_000L
+        fun laGuarda(ms: Long) = Avisos.laGuarda(ms, minutos.value)
 
         fun explicar() {
             val tr = lista.getOrNull(rueda.valor) ?: run { info.text = ""; return }

@@ -245,8 +245,17 @@ object Avisos {
      */
     const val MINUTERO_MIN_MIN = 60
 
-    /** Con la comida a esto o más, la lonchera seguro acepta su minutero (75 min aceptado en la prueba) */
-    const val MINUTERO_SEGURO_MIN = 75
+    /**
+     * Regla real de la lonchera (comprobada): acepta su minutero si la comida es por lo menos
+     * 1 hora después (a las 3:23 aceptó 4:25; rechazó comida a 50 min). Por si depende de la hora
+     * de empezar, también se pide que empiece a calentar por lo menos 30 min después.
+     */
+    const val MINUTERO_SEGURO_MIN = 60
+    const val INICIO_SEGURO_MIN = 30
+
+    fun laGuarda(comidaMs: Long, minutos: Int, ahora: Long = System.currentTimeMillis()) =
+        comidaMs - ahora >= MINUTERO_SEGURO_MIN * 60_000L &&
+            comidaMs - minutos * 60_000L - ahora >= INICIO_SEGURO_MIN * 60_000L
 
     fun guardarPlan(c: Context, plan: Plan) {
         prefs(c).edit()

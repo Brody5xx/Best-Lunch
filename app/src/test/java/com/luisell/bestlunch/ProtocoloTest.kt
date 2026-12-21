@@ -64,4 +64,14 @@ class ProtocoloTest {
         assertEquals(0, Protocolo.bateriaPorciento(0))
         assertEquals(85, Protocolo.bateriaPorciento(85))
     }
+
+    @Test fun reglaDeLaLonchera() {
+        val ahora = 1_000_000_000L
+        val m = 60_000L
+        // a las 3:23: 4:25 (62 min) si, 4:20 (57 min) no; comida a 50 min no
+        assertEquals(true, Avisos.laGuarda(ahora + 62 * m, 30, ahora))
+        assertEquals(false, Avisos.laGuarda(ahora + 57 * m, 30, ahora))
+        assertEquals(false, Avisos.laGuarda(ahora + 50 * m, 30, ahora))
+        assertEquals(true, Avisos.laGuarda(ahora + 120 * m, 30, ahora))
+    }
 }
