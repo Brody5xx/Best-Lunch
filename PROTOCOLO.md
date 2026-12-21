@@ -71,12 +71,18 @@ Pasos al conectar:
 | 6–7 | hora de comida (minutos del día) |
 | 8 | batería |
 | 9 | cargando |
-| 10 | banderas (bloqueo, °F) |
-| 11–12 | minutos de calentado programados (este va al derecho, big-endian) |
+| 10 | banderas: bit 0 = botones bloqueados, bit 1 = pantalla en °F (comprobado) |
+| 11–12 | minutos de calentado programados (byte bajo primero; comprobado: `1E 00` = 30) |
 | 13 | CHK |
 | 14 | `03` fin |
 
-Hay que confirmar con la lonchera real: los valores exactos de pausa, falla y deshabilitado, cuál bit del byte 10 es bloqueo y cuál es °F, y si la temperatura siempre va en °C.
+Comprobado con la lonchera real:
+- La temperatura de un trabajo **siempre va en °C** (75..100), aunque la lonchera muestre °F. Si se manda en °F (ej. 212) contesta `02 40 00 00 1A 03` y no lo acepta.
+- La temperatura que manda en el estado (byte 5) viene en la unidad de la pantalla (°F si el bit 1 del byte 10 está prendido).
+- Cada mensaje llega dos veces seguidas.
+- Unos segundos después de recibir un comando, la lonchera bloquea sus botones sola (bit 0 del byte 10).
+
+Falta confirmar: los valores exactos de pausa, falla y deshabilitado.
 
 ## 5. Límites de seguridad que respeta la app oficial
 

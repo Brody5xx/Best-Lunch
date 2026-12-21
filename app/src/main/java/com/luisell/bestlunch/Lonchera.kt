@@ -244,7 +244,15 @@ class Lonchera(private val ctx: Context) {
         }
     }
 
+    private var ultimoRecibido: ByteArray? = null
+    private var ultimoRecibidoMs = 0L
+
     private fun recibido(v: ByteArray) {
+        // la lonchera manda cada mensaje dos veces seguidas: se ignora la copia
+        val ahora = android.os.SystemClock.elapsedRealtime()
+        if (ultimoRecibido?.contentEquals(v) == true && ahora - ultimoRecibidoMs < 1200) return
+        ultimoRecibido = v.copyOf()
+        ultimoRecibidoMs = ahora
         log("<- " + Protocolo.hex(v))
         val st = Protocolo.leer(v) ?: return
         ultimoEstado = st

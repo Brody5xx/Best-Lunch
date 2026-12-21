@@ -56,12 +56,13 @@ object Protocolo {
     }
 
     /**
-     * true si la lonchera está en °F. La lonchera espera la temperatura en SU unidad:
-     * en °F hay que mandar 167..212, no 75..100 (si no, pita pero no acepta el trabajo).
+     * true si la lonchera está en °F (solo cambia cómo se ve en la pantalla de la lonchera).
+     * Comprobado con el diagnóstico: la temperatura del trabajo SIEMPRE va en °C (75..100).
+     * Si se manda en °F (por ejemplo 212) la lonchera contesta 00 y no acepta el trabajo.
      */
     @Volatile var fahrenheit = false
 
-    fun aUnidad(tempC: Int) = if (fahrenheit && tempC > 0) Math.round(tempC * 9f / 5f + 32f) else tempC
+    fun aUnidad(tempC: Int) = tempC.coerceIn(0, TEMP_MAX_C)
 
     /** Programa un trabajo: modo, temperatura (en °C; se convierte sola), duración y hora de comida (minutos del día) */
     fun trabajo(modo: Int, tempC: Int, duracionMin: Int, horaComidaMin: Int): ByteArray =
@@ -122,7 +123,8 @@ object Protocolo {
                 bateriaCruda = u[8],
                 cargando = u[9] != 0,
                 banderas = u[10],
-                minutosProgramados = (u[11] shl 8) or u[12]
+                // comprobado con la lonchera real: "1E 00" = 30 minutos (byte bajo primero)
+                minutosProgramados = u[11] or (u[12] shl 8)
             )
         }
         return null

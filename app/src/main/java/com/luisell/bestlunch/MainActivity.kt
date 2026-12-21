@@ -850,7 +850,8 @@ class MainActivity : Activity() {
         val cal = Calendar.getInstance().apply { set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
         val finHoy = (cal.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 55) }.timeInMillis
         val limite5h = ahora + Protocolo.MAX_PROGRAMADO_MIN * 60_000L
-        val primero = ((ahora + minutosCalentar * 60_000L + 60_000L + paso - 1) / paso) * paso
+        // la lonchera necesita unos minutos antes de empezar a calentar
+        val primero = ((ahora + minutosCalentar * 60_000L + 5 * 60_000L + paso - 1) / paso) * paso
         val (desde, hasta) = when (seccion) {
             0 -> primero to minOf(limite5h, finHoy + 24 * 3600_000L)
             1 -> maxOf(primero, ((limite5h / paso) + 1) * paso) to finHoy
@@ -990,7 +991,7 @@ class MainActivity : Activity() {
         h.botones(L.t("Cancelar", "Cancel"), L.t("Programar", "Schedule")) {
             val tr = lista.getOrNull(rueda.value) ?: return@botones
             val faltan = ((tr.ms - System.currentTimeMillis()) / 60_000L).toInt()
-            if (faltan < minutos.value) {
+            if (faltan < minutos.value + 3) {
                 aviso(L.t("No da tiempo de calentar antes de esa hora", "Not enough time to heat before then"))
                 cargar(seccion, null)
                 return@botones
