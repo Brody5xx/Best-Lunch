@@ -236,11 +236,14 @@ object Avisos {
     data class Plan(val comidaMs: Long, val minutos: Int, val tempC: Int, val encender: Boolean = false) {
         val envioMs get() = if (encender) comidaMs - minutos * 60_000L else comidaMs - VENTANA_MIN * 60_000L
         /** Hasta cuándo se puede seguir esperando a la lonchera */
-        val limiteMs get() = if (encender) comidaMs - 5 * 60_000L else comidaMs - MINUTERO_MIN_MIN * 60_000L
+        val limiteMs get() = if (encender) comidaMs - 5 * 60_000L else comidaMs - (minutos + 2) * 60_000L
     }
 
-    /** Con menos de esto la lonchera rechaza el Minutero (50 min rechazado, 2 h aceptado) */
-    const val MINUTERO_MIN_MIN = 120
+    /**
+     * Pruebas reales: comida en 50 min rechazado; 75, 95 y 120 min aceptado.
+     * Igual siempre se intenta primero en la lonchera; si lo rechaza, la app usa el plan B.
+     */
+    const val MINUTERO_MIN_MIN = 60
 
     fun guardarPlan(c: Context, plan: Plan) {
         prefs(c).edit()
@@ -329,8 +332,7 @@ object Avisos {
             val ms = x.timeInMillis
             if (d.tiene(dia) && ms - d.minutos * 60_000L > ahora + 60_000L && ms > saltar) {
                 // si ya falta poco, la lonchera no acepta su minutero: la app la prende sola
-                val cerca = ms - ahora < MINUTERO_MIN_MIN * 60_000L
-                guardarPlan(c, Plan(ms, d.minutos, d.tempC, encender = cerca))
+                guardarPlan(c, Plan(ms, d.minutos, d.tempC))
                 prefs(c).edit().putBoolean("plan_diario", true).apply()
                 return ms
             }

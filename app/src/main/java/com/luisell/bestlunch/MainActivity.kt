@@ -753,7 +753,7 @@ class MainActivity : Activity() {
                 anillo.postDelayed({ pedirSinAhorroBateria() }, 2500)
                 pintarTrabajo()
                 val h = Hoja(this, t, L.t("Listo, la app se encarga", "Done, the app will handle it"),
-                    L.t("La lonchera no acepta su minutero para esa hora, así que la app la va a prender sola a las ",
+                    L.t("La lonchera no acepta su minutero cuando la comida está tan cerca (menos de 1 hora). Por eso no sale en su pantalla, pero la app la va a prender sola a las ",
                         "The lunch box doesn't accept its timer for that time, so the app will turn it on at ") +
                         hora(horaMs(plan.envioMs)) + L.t(". Deja el teléfono cerca y con Bluetooth.", ". Keep the phone nearby with Bluetooth on."))
                 h.botones(null, L.t("Entendido", "Got it")) { h.cerrar() }
@@ -789,10 +789,10 @@ class MainActivity : Activity() {
         val pasos = listOf<Pair<String, () -> ByteArray>>(
             "1 Mantener caliente 60C" to { Protocolo.mantenerCaliente() },
             "2 Calentar 20 min 90C" to { Protocolo.calentar(20, 90) },
-            "3 Minutero comida en 2 h, 30 min, 90C" to { Protocolo.programado(30, 90, comida(120)) },
-            "4 Minutero comida en 50 min (empieza en 20)" to { Protocolo.programado(30, 90, comida(50)) },
-            "5 Minutero comida en 75 min" to { Protocolo.programado(30, 90, comida(75)) },
-            "6 Minutero comida en 95 min" to { Protocolo.programado(30, 90, comida(95)) }
+            "3 Minutero comida en 65 min, 30 min" to { Protocolo.programado(30, 90, comida(65)) },
+            "4 Minutero comida en 55 min, 30 min" to { Protocolo.programado(30, 90, comida(55)) },
+            "5 Minutero comida en 60 min, 30 min" to { Protocolo.programado(30, 90, comida(60)) },
+            "6 Minutero comida en 50 min, 20 min" to { Protocolo.programado(20, 90, comida(50)) }
         )
         aviso(L.t("Haciendo la prueba (unos 40 segundos)...", "Running the test (about 40 seconds)..."))
         anotar("===== PRUEBA ===== hora del teléfono " + hora(ahoraMin))
@@ -1049,7 +1049,7 @@ class MainActivity : Activity() {
             val linea2 = when {
                 faltan > Protocolo.MAX_PROGRAMADO_MIN * 60_000L -> "\n" + L.t("La app se lo manda sola a la lonchera a las ", "The app sends it to the lunch box at ") +
                     hora(horaMs(tr.ms - Avisos.VENTANA_MIN * 60_000L))
-                faltan < Avisos.MINUTERO_MIN_MIN * 60_000L -> "\n" + L.t("La app prende la lonchera a esa hora (teléfono cerca)", "The app turns the lunch box on then (phone nearby)")
+                faltan < Avisos.MINUTERO_MIN_MIN * 60_000L -> "\n" + L.t("Se lo mando a la lonchera. Si no lo acepta por estar tan cerca, la app la prende sola.", "Sent to the lunch box. If it refuses (too soon), the app turns it on itself.")
                 else -> "\n" + L.t("La lonchera lo recibe ahora mismo", "The lunch box gets it right now")
             }
             info.text = linea1 + linea2
@@ -1115,14 +1115,7 @@ class MainActivity : Activity() {
             prefs.edit().putInt("hora_comida", comida).putInt("min_calentar", minutos.value).putInt("temp", temp.value).apply()
             h.cerrar()
             pedirNotificaciones()
-            if (faltan < Avisos.MINUTERO_MIN_MIN) {
-                // muy cerca: la lonchera rechaza el Minutero, así que la app la prende sola a la hora de empezar
-                val plan = Avisos.Plan(tr.ms, minutos.value, temp.value, encender = true)
-                Avisos.guardarPlan(this, plan)
-                anillo.postDelayed({ pedirSinAhorroBateria() }, 1200)
-                aviso(L.t("Lista a las ", "Ready at ") + hora(comida) + L.t(". La app la prende a las ", ". The app turns it on at ") + hora(horaMs(plan.envioMs)))
-                pintarTrabajo()
-            } else if (faltan <= Protocolo.MAX_PROGRAMADO_MIN) {
+            if (faltan <= Protocolo.MAX_PROGRAMADO_MIN) {
                 // la lonchera lo acepta directo
                 Avisos.borrarPlan(this)
                 Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, minutos.value, tr.ms)
