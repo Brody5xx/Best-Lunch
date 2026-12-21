@@ -34,11 +34,11 @@ class PantallaLonchera(ctx: Context) : View(ctx) {
     )
 
     var datos = Datos()
-        set(v) { field = v; destello(); invalidate() }
+        set(v) { if (field != v) { field = v; invalidate() } }
 
     /** true = conectada (luz encendida); false = última foto guardada */
     var enVivo = false
-        set(v) { field = v; invalidate() }
+        set(v) { field = v }
 
     private val d = resources.displayMetrics.density
     private val pSegOn = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -89,19 +89,14 @@ class PantallaLonchera(ctx: Context) : View(ctx) {
         // vidrio LCD
         val m = 14 * d
         r.set(m, m, W - m, H - m)
-        val luz = enVivo && !datos.apagada
-        val (a, b) = if (luz) Color.parseColor("#DDEDF4") to Color.parseColor("#B9D6E3")
-            else Color.parseColor("#B9C4B2") to Color.parseColor("#A3AF9C")
+        // un solo color claro, siempre igual (sin destellos)
+        val a = Color.parseColor("#E3EEF2")
+        val b = Color.parseColor("#C9DCE4")
         pFondo.shader = LinearGradient(0f, r.top, 0f, r.bottom, a, b, Shader.TileMode.CLAMP)
         c.drawRoundRect(r, 20 * d, 20 * d, pFondo)
         pFondo.shader = null
-        if (brillo > 0f) {
-            pFondo.color = Color.WHITE
-            pFondo.alpha = (brillo * 70).toInt()
-            c.drawRoundRect(r, 20 * d, 20 * d, pFondo)
-        }
 
-        val tinta = if (luz) Color.parseColor("#1D2B44") else Color.parseColor("#222820")
+        val tinta = Color.parseColor("#1D2B44")
         pSegOn.color = tinta
         pSegOff.color = tinta
         pSegOff.alpha = 18
