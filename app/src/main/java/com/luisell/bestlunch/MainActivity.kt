@@ -51,7 +51,6 @@ class MainActivity : Activity() {
 
     private var pulso: ObjectAnimator? = null
     private var modoActivo = -1
-    private val registro = ArrayList<String>()
     private var luegoDePermisos: (() -> Unit)? = null
     private var listaBusqueda: LinearLayout? = null
     private val vistos = HashSet<String>()
@@ -696,11 +695,7 @@ class MainActivity : Activity() {
         bateriaAntes = porciento
     }
 
-    private fun anotar(linea: String) {
-        val c = Calendar.getInstance()
-        registro.add("%02d:%02d:%02d  %s".format(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), c.get(Calendar.SECOND), linea))
-        if (registro.size > 300) registro.removeAt(0)
-    }
+    private fun anotar(linea: String) = Registro.anotar(this, linea)
 
     // ================= Acciones =================
 
@@ -755,6 +750,7 @@ class MainActivity : Activity() {
                 val plan = Avisos.Plan(tr.listaMs, tr.minutos, prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C), encender = true)
                 Avisos.guardarPlan(this, plan)
                 anotar("Plan B: la app la prende a las " + hora(horaMs(plan.envioMs)))
+                anillo.postDelayed({ pedirSinAhorroBateria() }, 2500)
                 pintarTrabajo()
                 val h = Hoja(this, t, L.t("Listo, la app se encarga", "Done, the app will handle it"),
                     L.t("La lonchera no acepta su minutero para esa hora, así que la app la va a prender sola a las ",
@@ -831,6 +827,27 @@ class MainActivity : Activity() {
             h.botones(null, L.t("Entendido", "Got it")) { h.cerrar() }
             h.mostrar()
         }
+    }
+
+    /** Para que la app pueda prender la lonchera con la pantalla apagada, Android no la debe dormir */
+    private fun pedirSinAhorroBateria() {
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        anotar("La app está en ahorro de batería: se pide quitarlo")
+        val h = Hoja(this, t, L.t("Un permiso importante", "An important permission"),
+            L.t("Para que la app pueda prender la lonchera sola con la pantalla apagada, el teléfono no la debe poner a dormir. En la ventana que sale, toca Permitir.",
+                "So the app can turn the lunch box on by itself with the screen off, the phone must not put it to sleep. Tap Allow in the next window."))
+        h.botones(L.t("Ahora no", "Not now"), L.t("Continuar", "Continue")) {
+            h.cerrar()
+            try {
+                @android.annotation.SuppressLint("BatteryLife")
+                val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
+                startActivity(i)
+            } catch (_: Exception) {
+                try { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
+            }
+        }
+        h.mostrar()
     }
 
     /** Pide permiso de notificaciones (Android 13+) la primera vez que se usa */
@@ -1102,6 +1119,7 @@ class MainActivity : Activity() {
                 // muy cerca: la lonchera rechaza el Minutero, así que la app la prende sola a la hora de empezar
                 val plan = Avisos.Plan(tr.ms, minutos.value, temp.value, encender = true)
                 Avisos.guardarPlan(this, plan)
+                anillo.postDelayed({ pedirSinAhorroBateria() }, 1200)
                 aviso(L.t("Lista a las ", "Ready at ") + hora(comida) + L.t(". La app la prende a las ", ". The app turns it on at ") + hora(horaMs(plan.envioMs)))
                 pintarTrabajo()
             } else if (faltan <= Protocolo.MAX_PROGRAMADO_MIN) {
@@ -1114,6 +1132,7 @@ class MainActivity : Activity() {
             } else {
                 // más de 5 horas: la app lo guarda y se lo manda sola a la lonchera más tarde
                 Avisos.guardarPlan(this, Avisos.Plan(tr.ms, minutos.value, temp.value))
+                anillo.postDelayed({ pedirSinAhorroBateria() }, 1200)
                 aviso(L.t("Comida programada para las ", "Meal scheduled for ") + hora(comida) +
                     if (seccion == 2) L.t(" de mañana", " tomorrow") else "")
                 pintarTrabajo()
@@ -1499,6 +1518,7 @@ class MainActivity : Activity() {
             val nuevo = Avisos.Diario(activo, reloj.hour * 60 + reloj.minute, dias, minutos.value, temp.value)
             pedirNotificaciones()
             Avisos.guardarDiario(this, nuevo)
+            if (activo) anillo.postDelayed({ pedirSinAhorroBateria() }, 1200)
             h.cerrar()
             if (activo) {
                 val prox = Avisos.plan(this)
@@ -1516,7 +1536,8 @@ class MainActivity : Activity() {
         val h = Hoja(this, t, L.t("Diagnóstico", "Diagnostics"),
             L.t("Mensajes entre el teléfono y la lonchera", "Messages between the phone and the lunch box"))
         h.agregar(TextView(this).apply {
-            text = if (registro.isEmpty()) L.t("Todavía no hay mensajes.", "No messages yet.") else registro.takeLast(120).joinToString("\n")
+            val reg = Registro.leer(this@MainActivity)
+            text = if (reg.isEmpty()) L.t("Todavía no hay mensajes.", "No messages yet.") else reg.takeLast(150).joinToString("\n")
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(t.texto)
@@ -1529,7 +1550,9 @@ class MainActivity : Activity() {
         }.apply { minHeight = dp(52) }, 12)
         h.botones(L.t("Cerrar", "Close"), L.t("Copiar", "Copy")) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Best-Lunch", registro.joinToString("\n")))
+            // solo lo importante (sin las preguntas de estado repetidas) para que quepa
+            val reg = Registro.leer(this).filterNot { it.contains("-> 02 51 0B 03") }
+            cm.setPrimaryClip(ClipData.newPlainText("Best-Lunch", reg.takeLast(400).joinToString("\n")))
             aviso(L.t("Copiado", "Copied"))
             h.cerrar()
         }

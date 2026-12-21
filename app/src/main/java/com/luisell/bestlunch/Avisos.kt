@@ -67,6 +67,11 @@ object Avisos {
         c.getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
+    fun avisarPrendida(c: Context, minutos: Int) {
+        notificar(c, ID_CASI + 1, L.t("La app prendió tu lonchera", "The app turned on your lunch box"),
+            L.t("Calentando $minutos minutos.", "Heating for $minutos minutes."), CANAL_TRABAJO)
+    }
+
     fun avisarComidaLista(c: Context) {
         val p = prefs(c)
         // no avisar dos veces por la misma comida
@@ -94,6 +99,7 @@ object Avisos {
     fun programar(c: Context, tipo: String, cuandoMs: Long) {
         val am = c.getSystemService(AlarmManager::class.java)
         val pi = intento(c, tipo)
+        Registro.anotar(c, "Alarma '$tipo' puesta para las ${horaTexto(c, cuandoMs)}" + if (puedeExacta(c)) "" else " (NO exacta: Android puede atrasarla)")
         if (puedeExacta(c)) {
             // setAlarmClock es exacta y despierta al teléfono aunque esté en ahorro de batería
             am.setAlarmClock(AlarmManager.AlarmClockInfo(cuandoMs, abrirApp(c)), pi)

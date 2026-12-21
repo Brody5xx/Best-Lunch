@@ -20,6 +20,7 @@ object Compartido {
 /** Recibe las alarmas y el reinicio del teléfono */
 class Receptor : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
+        Registro.anotar(c, "Alarma recibida: ${i.action?.substringAfterLast('.')}")
         when (i.action) {
             Intent.ACTION_BOOT_COMPLETED, "android.intent.action.MY_PACKAGE_REPLACED" -> Avisos.reponer(c)
             "com.luisell.bestlunch.${Avisos.TIPO_LISTA}" -> {
@@ -33,7 +34,8 @@ class Receptor : BroadcastReceiver() {
                 val s = Intent(c, ServicioEnvio::class.java)
                 try {
                     if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(s) else c.startService(s)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Registro.anotar(c, "No se pudo iniciar el servicio: ${e.javaClass.simpleName}")
                     Avisos.notificar(c, Avisos.ID_FALLO, L.t("Abre Best-Lunch", "Open Best-Lunch"),
                         L.t("Toca aquí para mandar el minutero a la lonchera.", "Tap here to send the timer to the lunch box."))
                 }
@@ -52,6 +54,7 @@ class ServicioEnvio : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Registro.anotar(this, "[fondo] Servicio iniciado")
         Avisos.crearCanales(this)
         val n = Notification.Builder(this, Avisos.CANAL_TRABAJO)
             .setSmallIcon(R.drawable.ic_noti)
@@ -61,7 +64,8 @@ class ServicioEnvio : Service() {
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(Avisos.ID_TRABAJO, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             else startForeground(Avisos.ID_TRABAJO, n)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Registro.anotar(this, "[fondo] No se pudo poner en primer plano: ${e.javaClass.simpleName} ${e.message}")
             fallo(); return START_NOT_STICKY
         }
         enviar()
@@ -78,7 +82,8 @@ class ServicioEnvio : Service() {
 
     private fun enviar() {
         val plan = Avisos.plan(this)
-        if (plan == null) { terminar(); return }
+        if (plan == null) { Registro.anotar(this, "[fondo] No hay plan guardado"); terminar(); return }
+        Registro.anotar(this, "[fondo] Plan: " + (if (plan.encender) "Calentar" else "Minutero") + " ${plan.minutos} min, comida ${Avisos.horaTexto(this, plan.comidaMs)}")
         val fahrenheit = getSharedPreferences("best_lunch", MODE_PRIVATE).getBoolean("fahrenheit", false)
 
         // si la pantalla ya está conectada, se usa esa conexión
@@ -86,6 +91,7 @@ class ServicioEnvio : Service() {
         if (abierta != null && abierta.conexion == Lonchera.Conexion.CONECTADO) {
             abierta.sincronizarHora()
             abierta.enviar(comando(plan))
+            Registro.anotar(this, "[fondo] Mandado por la conexión abierta")
             listo()
             return
         }
@@ -94,6 +100,7 @@ class ServicioEnvio : Service() {
         if (dir == null) { fallo(); return }
         val l = Lonchera(applicationContext)
         l.fahrenheit = fahrenheit
+        l.alRegistro = { Registro.anotar(this, "[fondo] $it") }
         propia = l
         l.alCambiarConexion = { estado ->
             if (estado == Lonchera.Conexion.CONECTADO && !terminado) {
@@ -107,6 +114,8 @@ class ServicioEnvio : Service() {
     private fun listo() {
         terminado = true
         val plan = Avisos.plan(this)
+        Registro.anotar(this, "[fondo] Listo")
+        if (plan?.encender == true) Avisos.avisarPrendida(this, plan.minutos)
         Avisos.borrarPlan(this)
         if (plan != null) {
             if (plan.encender) Avisos.iniciarTrabajo(this, Protocolo.MODO_CALENTAR, plan.minutos, System.currentTimeMillis() + plan.minutos * 60_000L)
@@ -118,6 +127,7 @@ class ServicioEnvio : Service() {
     private fun fallo() {
         if (terminado) return
         terminado = true
+        Registro.anotar(this, "[fondo] FALLÓ: no se pudo conectar con la lonchera")
         val plan = Avisos.plan(this)
         // reintentar en 5 minutos mientras todavía dé tiempo de calentar
         val reintento = if (plan?.encender == true) 2 * 60_000L else 5 * 60_000L
