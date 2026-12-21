@@ -282,12 +282,27 @@ class Lonchera(private val ctx: Context) {
         return true
     }
 
+    /** Cuándo se mandó el último comando 0x40 (hora o trabajo) */
+    private var ultimo40 = 0L
+    private var esperaPuesta = false
+
     private fun siguiente() {
         val g = gatt ?: return
         val c = chEscribe ?: return
         val b: ByteArray
         synchronized(cola) {
             if (escribiendo || cola.isEmpty()) return
+            // comprobado con el diagnóstico: si un trabajo llega pegado a la hora, la lonchera lo rechaza.
+            // Entre dos comandos 0x40 se deja una pausa de 1.5 segundos.
+            val prox = cola.first()
+            if (prox.size > 1 && prox[1] == 0x40.toByte()) {
+                val falta = 1500L - (android.os.SystemClock.elapsedRealtime() - ultimo40)
+                if (falta > 0) {
+                    if (!esperaPuesta) { esperaPuesta = true; main.postDelayed({ esperaPuesta = false; siguiente() }, falta) }
+                    return
+                }
+                ultimo40 = android.os.SystemClock.elapsedRealtime()
+            }
             b = cola.removeFirst()
             escribiendo = true
         }
