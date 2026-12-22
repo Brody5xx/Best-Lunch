@@ -40,6 +40,10 @@ class Lonchera(private val ctx: Context) {
     var alRecibirEstado: ((Protocolo.Status) -> Unit)? = null
     var alEncontrar: ((Encontrado) -> Unit)? = null
     var alRegistro: ((String) -> Unit)? = null
+    // los mismos avisos para el servicio de fondo (la pantalla usa los de arriba)
+    var fondoConexion: ((Conexion) -> Unit)? = null
+    var fondoEstado: ((Protocolo.Status) -> Unit)? = null
+    var fondoResponder: ((Int, Boolean) -> Unit)? = null
     var alFallarBusqueda: (() -> Unit)? = null
     /** (modo, aceptado): respuesta a un comando de trabajo. modo -1 = era la hora */
     var alResponder: ((Int, Boolean) -> Unit)? = null
@@ -71,10 +75,10 @@ class Lonchera(private val ctx: Context) {
 
     private fun cambiar(c: Conexion) {
         conexion = c
-        main.post { alCambiarConexion?.invoke(c) }
+        main.post { fondoConexion?.invoke(c); alCambiarConexion?.invoke(c) }
     }
 
-    private fun log(t: String) = main.post { alRegistro?.invoke(t) }
+    private fun log(t: String) { Registro.anotar(ctx, t); main.post { alRegistro?.invoke(t) } }
 
     // ---------- Buscar ----------
 
@@ -165,6 +169,8 @@ class Lonchera(private val ctx: Context) {
         val dir = direccion ?: return
         if (!quiereConectado) return
         intentos++
+        // después de perderla, se queda esperando a que la lonchera vuelva a estar cerca (sin gastar batería)
+        esperar = true
         val espera = (2000L * intentos).coerceAtMost(15000L)
         log("Reintentando en ${espera / 1000} s")
         main.postDelayed({
@@ -266,12 +272,12 @@ class Lonchera(private val ctx: Context) {
         Protocolo.respuesta40(v)?.let { ok ->
             val modo = synchronized(pendientes) { pendientes.removeFirstOrNull() } ?: -1
             if (!ok) log("   (la lonchera RECHAZÓ el comando" + (if (modo >= 0) " de trabajo, modo $modo)" else ")"))
-            main.post { alResponder?.invoke(modo, ok) }
+            main.post { fondoResponder?.invoke(modo, ok); alResponder?.invoke(modo, ok) }
             return
         }
         val st = Protocolo.leer(v) ?: return
         ultimoEstado = st
-        main.post { alRecibirEstado?.invoke(st) }
+        main.post { fondoEstado?.invoke(st); alRecibirEstado?.invoke(st) }
     }
 
     // ---------- Enviar ----------

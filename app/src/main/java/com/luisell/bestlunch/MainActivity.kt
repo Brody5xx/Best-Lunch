@@ -63,26 +63,28 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         t = Tema(this)
         prefs = getSharedPreferences("best_lunch", Context.MODE_PRIVATE)
-        lonchera = Lonchera(this)
+        lonchera = Compartido.lonchera(this)
         lonchera.fahrenheit = fahrenheit
-        Compartido.lonchera = lonchera
         Avisos.crearCanales(this)
         setContentView(construir())
 
         lonchera.alCambiarConexion = { mostrarConexion(it) }
         lonchera.alRecibirEstado = { mostrarEstado(it) }
-        lonchera.alRegistro = { anotar(it) }
         lonchera.alResponder = { modo, ok -> respuestaTrabajo(modo, ok) }
         lonchera.alEncontrar = { agregarEncontrado(it) }
 
-        mostrarConexion(Lonchera.Conexion.DESCONECTADO)
-        val dir = prefs.getString("direccion", null)
-        if (dir != null && tienePermisos() && lonchera.bluetoothEncendido) lonchera.conectar(dir)
+        mostrarConexion(lonchera.conexion)
+        lonchera.ultimoEstado?.let { if (lonchera.conexion == Lonchera.Conexion.CONECTADO) mostrarEstado(it) }
+        if (tienePermisos()) Vigilante.iniciar(this)
     }
 
     override fun onDestroy() {
-        if (Compartido.lonchera === lonchera) Compartido.lonchera = null
-        lonchera.cerrar()
+        // la conexión sigue viva en el fondo (Vigilante); solo se sueltan los avisos de esta pantalla
+        lonchera.alCambiarConexion = null
+        lonchera.alRecibirEstado = null
+        lonchera.alResponder = null
+        lonchera.alEncontrar = null
+        lonchera.alFallarBusqueda = null
         super.onDestroy()
     }
 
@@ -383,7 +385,7 @@ class MainActivity : Activity() {
             colores(false)
             pintarTrabajo()
         } else {
-            enviarPlanSiToca()
+            Vigilante.iniciar(this)
             val st = lonchera.ultimoEstado
             if (st != null) mostrarEstado(st) else txtInfo.text = info
         }
@@ -442,6 +444,8 @@ class MainActivity : Activity() {
     }
 
     /** Guarda la última foto de la pantalla para mostrarla sin conexión */
+    private fun servicioActivo(): Boolean = lonchera.fondoEstado != null
+
     private fun guardarFoto(st: Protocolo.Status) {
         val v = listOf(st.codigo, st.minutosRestantes, st.temperatura, st.horaComidaMin, st.bateria, if (st.cargando) 1 else 0,
             st.banderas, st.minutosProgramados, st.bateriaCruda).joinToString(",")
@@ -574,7 +578,6 @@ class MainActivity : Activity() {
     /** Reloj de la pantalla: cada segundo vuelve a calcular el tiempo que falta */
     private val tic = object : Runnable {
         override fun run() {
-            if (lonchera.conexion == Lonchera.Conexion.CONECTADO && Avisos.plan(this@MainActivity) != null) enviarPlanSiToca()
             val tr = Avisos.trabajo(this@MainActivity)
             if (tr != null) {
                 val st = lonchera.ultimoEstado
@@ -600,90 +603,14 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    /** Si hay un minutero guardado y ya está dentro de las 5 horas, mandarlo ahora */
-    private fun enviarPlanSiToca() {
-        val p = Avisos.plan(this) ?: return
-        val ahora = System.currentTimeMillis()
-        if (ahora < p.envioMs) return
-        if (p.encender) {
-            // la app prende la lonchera ella misma con "Calentar"
-            if (ahora > p.comidaMs - 3 * 60_000L) { Avisos.borrarPlan(this); return }
-            lonchera.enviar(Protocolo.calentar(p.minutos, p.tempC))
-            Avisos.borrarPlan(this)
-            Avisos.iniciarTrabajo(this, Protocolo.MODO_CALENTAR, p.minutos, ahora + p.minutos * 60_000L)
-            anotar("Plan: la app prendió la lonchera (Calentar ${p.minutos} min)")
-            return
-        }
-        if (ahora > p.comidaMs - p.minutos * 60_000L) { Avisos.borrarPlan(this); return }
-        lonchera.sincronizarHora()
-        lonchera.enviar(Protocolo.programado(p.minutos, p.tempC, horaMs(p.comidaMs)))
-        Avisos.borrarPlan(this)
-        Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, p.minutos, p.comidaMs)
-    }
 
     /** Lo que dice la lonchera corrige el trabajo guardado (también si lo prendieron con los botones de la lonchera) */
-    private var ultimoReenvio = 0L
 
-    private fun sincronizarTrabajo(s: Protocolo.Status) {
-        val ahora = System.currentTimeMillis()
-        val tr = Avisos.trabajo(this)
-        val recien = ahora - prefs.getLong("trabajo_guardado", 0L) < 15_000L
-        when (s.estado) {
-            Protocolo.Estado.CALENTANDO -> if (s.minutosRestantes > 0) {
-                val lista = ahora + s.minutosRestantes * 60_000L
-                val total = if (s.minutosProgramados > 0) s.minutosProgramados else s.minutosRestantes
-                if (tr == null) Avisos.iniciarTrabajo(this, Protocolo.MODO_CALENTAR, total, lista)
-                // la lonchera cuenta en minutos: solo se corrige si hay más de 90 segundos de diferencia
-                else if (kotlin.math.abs(tr.listaMs - lista) > 90_000L && !recien) Avisos.esperarComida(this, lista)
-            }
-            Protocolo.Estado.PROGRAMADO -> if (s.horaComidaMin > 0 && !recien) {
-                // la hora que tiene guardada la lonchera es la que vale
-                val c = Calendar.getInstance()
-                val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
-                val faltan = (s.horaComidaMin - ahoraMin + 1440) % 1440
-                val lista = ahora - (c.get(Calendar.SECOND) * 1000L + c.get(Calendar.MILLISECOND)) + faltan * 60_000L
-                val min = if (s.minutosProgramados > 0) s.minutosProgramados else (tr?.minutos ?: 30)
-                if (tr == null || kotlin.math.abs(tr.listaMs - lista) >= 60_000L || tr.minutos != min) {
-                    anotar("Hora de la lonchera: ${hora(s.horaComidaMin)}, $min min")
-                    Avisos.iniciarTrabajo(this, Protocolo.MODO_PROGRAMADO, min, lista)
-                }
-            }
-            Protocolo.Estado.LISTO -> {
-                // la lonchera no está haciendo nada pero la app creía que sí: alguien lo detuvo en la lonchera
-                if (tr != null && !recien && Avisos.plan(this) == null && ahora in tr.inicioCalorMs..(tr.listaMs - 120_000L)) {
-                    Avisos.olvidarComida(this)
-                }
-                // la app cree que hay un Minutero, pero la lonchera NO lo tiene: se lo vuelve a mandar
-                else if (tr != null && tr.modo == Protocolo.MODO_PROGRAMADO && Avisos.plan(this) == null && !recien &&
-                    ahora < tr.inicioCalorMs - 60_000L && ahora - ultimoReenvio > 60_000L) {
-                    ultimoReenvio = ahora
-                    val temp = if (Avisos.esDelDiario(this)) Avisos.diario(this).tempC else prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C)
-                    if (Avisos.laGuarda(tr.listaMs, tr.minutos, ahora) && tr.listaMs - ahora <= Protocolo.MAX_PROGRAMADO_MIN * 60_000L) {
-                        anotar("La lonchera no tiene el Minutero de las ${hora(horaMs(tr.listaMs))}: se lo vuelvo a mandar")
-                        lonchera.sincronizarHora()
-                        lonchera.enviar(Protocolo.programado(tr.minutos, temp, horaMs(tr.listaMs)))
-                        prefs.edit().putLong("trabajo_guardado", ahora).apply()
-                    } else if (!Avisos.laGuarda(tr.listaMs, tr.minutos, ahora)) {
-                        // ya es muy tarde para el minutero de la lonchera: la app la prende sola
-                        anotar("Minutero perdido y ya muy cerca: plan B")
-                        Avisos.guardarPlan(this, Avisos.Plan(tr.listaMs, tr.minutos, temp, encender = true))
-                    }
-                }
-            }
-            else -> {}
-        }
-    }
 
     private fun mostrarEstado(s: Protocolo.Status) {
         // la comida terminó de calentarse: avisar
-        val antes = estadoAntes
-        estadoAntes = s.estado
-        if ((antes == Protocolo.Estado.CALENTANDO || antes == Protocolo.Estado.PROGRAMADO) &&
-            (s.estado == Protocolo.Estado.MANTENER || s.estado == Protocolo.Estado.LISTO)) {
-            Avisos.avisarComidaLista(this)
-        }
-        sincronizarTrabajo(s)
-        guardarFoto(s)
+        // (avisar, corregir el trabajo y guardar la foto lo hace el Vigilante en el fondo)
+        if (!servicioActivo()) { Tareas.alEstado(this, lonchera, s) }
         pintarPantalla(s, lonchera.conexion == Lonchera.Conexion.CONECTADO, System.currentTimeMillis())
         anillo.sufijo = ""
         colores(false)
@@ -865,6 +792,7 @@ class MainActivity : Activity() {
     private fun hacerPrueba() {
         if (!conectada()) return
         enPrueba = true
+        Compartido.enPrueba = true
         anillo.removeCallbacks(revisarAceptado)
         val c = Calendar.getInstance()
         val ahoraMin = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
@@ -890,6 +818,7 @@ class MainActivity : Activity() {
         anillo.postDelayed({
             lonchera.enviar(Protocolo.parar())
             enPrueba = false
+            Compartido.enPrueba = false
             anotar("===== FIN DE LA PRUEBA =====")
             val h = Hoja(this, t, L.t("Prueba terminada", "Test finished"),
                 L.t("La lonchera quedó detenida. Abre Diagnóstico, toca Copiar y mándamelo.", "The lunch box is stopped. Open Diagnostics, tap Copy and send it."))
@@ -1301,7 +1230,10 @@ class MainActivity : Activity() {
 
     private fun botonConectar() {
         if (lonchera.conexion == Lonchera.Conexion.CONECTADO || lonchera.conexion == Lonchera.Conexion.CONECTANDO) {
+            prefs.edit().putBoolean("auto_pausado", true).apply()
+            Vigilante.parar(this)
             lonchera.desconectar()
+            aviso(L.t("Conexión automática en pausa. Toca Conectar para volver a encenderla.", "Auto connect paused. Tap Connect to turn it back on."))
             return
         }
         conPermisos {
@@ -1444,7 +1376,9 @@ class MainActivity : Activity() {
             setOnClickListener {
                 prefs.edit().putString("direccion", dir).apply()
                 (lista.tag as? Hoja)?.cerrar()
+                prefs.edit().putBoolean("auto_pausado", false).apply()
                 lonchera.conectar(dir)
+                Vigilante.iniciar(this@MainActivity)
             }
             rebote()
         }
@@ -1537,6 +1471,7 @@ class MainActivity : Activity() {
         h.fila(R.drawable.ic_basura, L.t("Olvidar esta lonchera", "Forget this lunch box"),
             L.t("Borra la lonchera guardada y su nombre", "Removes the saved lunch box and its name"), t.rojo) {
             h.cerrar()
+            Vigilante.parar(this)
             lonchera.desconectar()
             prefs.edit().remove("direccion").remove("nombre").apply()
             txtNombre.text = L.t("Mi lonchera", "My lunch box")
@@ -1622,7 +1557,7 @@ class MainActivity : Activity() {
                     java.text.SimpleDateFormat("EEE d", java.util.Locale.getDefault()).format(java.util.Date(prox.comidaMs))
                     else L.t("Horario guardado", "Schedule saved"))
                 lonchera.ultimoEstado?.let { mostrarEstado(it) } ?: pintarTrabajo()
-                if (lonchera.conexion == Lonchera.Conexion.CONECTADO) enviarPlanSiToca()
+                Tareas.planSiToca(this, lonchera)
             } else aviso(L.t("Horario apagado", "Schedule off"))
         }
         h.mostrar()

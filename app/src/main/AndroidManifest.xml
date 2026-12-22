@@ -48,7 +48,7 @@
         </receiver>
 
         <service
-            android:name=".ServicioEnvio"
+            android:name=".Vigilante"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
     </application>
