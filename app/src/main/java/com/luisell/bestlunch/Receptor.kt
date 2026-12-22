@@ -119,7 +119,20 @@ class ServicioEnvio : Service() {
                 if (vigente == null) { terminado = true; Registro.anotar(this, "[fondo] Ya estaba programada"); terminar() } else {
                 Registro.anotar(this, "[fondo] Lonchera encontrada, mandando")
                 l.enviar(comando(vigente))
-                main.postDelayed({ listo() }, 2500)
+                // comprobar que de verdad lo guardó
+                main.postDelayed({ l.enviar(Protocolo.pedirEstado()) }, 3500)
+                main.postDelayed({
+                    val st = l.ultimoEstado
+                    val ok = st != null && (st.estado == Protocolo.Estado.PROGRAMADO || st.estado == Protocolo.Estado.CALENTANDO)
+                    Registro.anotar(this, "[fondo] Comprobación: lonchera en ${st?.estado}" + if (ok) " (bien)" else " (NO lo tiene)")
+                    if (!ok && !rechazado && intentosEnvio < 3) {
+                        intentosEnvio++
+                        Registro.anotar(this, "[fondo] Reintento $intentosEnvio")
+                        l.enviar(comando(vigente))
+                        main.postDelayed({ l.enviar(Protocolo.pedirEstado()) }, 3500)
+                        main.postDelayed({ listo() }, 6000)
+                    } else listo()
+                }, 6000)
                 }
             }
         }
@@ -127,6 +140,7 @@ class ServicioEnvio : Service() {
     }
 
     private var rechazado = false
+    private var intentosEnvio = 0
 
     private fun listo() {
         terminado = true

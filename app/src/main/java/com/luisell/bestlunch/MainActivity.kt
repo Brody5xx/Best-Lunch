@@ -622,6 +622,8 @@ class MainActivity : Activity() {
     }
 
     /** Lo que dice la lonchera corrige el trabajo guardado (también si lo prendieron con los botones de la lonchera) */
+    private var ultimoReenvio = 0L
+
     private fun sincronizarTrabajo(s: Protocolo.Status) {
         val ahora = System.currentTimeMillis()
         val tr = Avisos.trabajo(this)
@@ -650,6 +652,22 @@ class MainActivity : Activity() {
                 // la lonchera no está haciendo nada pero la app creía que sí: alguien lo detuvo en la lonchera
                 if (tr != null && !recien && Avisos.plan(this) == null && ahora in tr.inicioCalorMs..(tr.listaMs - 120_000L)) {
                     Avisos.olvidarComida(this)
+                }
+                // la app cree que hay un Minutero, pero la lonchera NO lo tiene: se lo vuelve a mandar
+                else if (tr != null && tr.modo == Protocolo.MODO_PROGRAMADO && Avisos.plan(this) == null && !recien &&
+                    ahora < tr.inicioCalorMs - 60_000L && ahora - ultimoReenvio > 60_000L) {
+                    ultimoReenvio = ahora
+                    val temp = if (Avisos.esDelDiario(this)) Avisos.diario(this).tempC else prefs.getInt("temp", Protocolo.TEMP_DEFECTO_C)
+                    if (Avisos.laGuarda(tr.listaMs, tr.minutos, ahora) && tr.listaMs - ahora <= Protocolo.MAX_PROGRAMADO_MIN * 60_000L) {
+                        anotar("La lonchera no tiene el Minutero de las ${hora(horaMs(tr.listaMs))}: se lo vuelvo a mandar")
+                        lonchera.sincronizarHora()
+                        lonchera.enviar(Protocolo.programado(tr.minutos, temp, horaMs(tr.listaMs)))
+                        prefs.edit().putLong("trabajo_guardado", ahora).apply()
+                    } else if (!Avisos.laGuarda(tr.listaMs, tr.minutos, ahora)) {
+                        // ya es muy tarde para el minutero de la lonchera: la app la prende sola
+                        anotar("Minutero perdido y ya muy cerca: plan B")
+                        Avisos.guardarPlan(this, Avisos.Plan(tr.listaMs, tr.minutos, temp, encender = true))
+                    }
                 }
             }
             else -> {}
