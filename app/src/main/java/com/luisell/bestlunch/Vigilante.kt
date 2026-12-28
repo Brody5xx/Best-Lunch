@@ -35,10 +35,11 @@ object Tareas {
         if (l.conexion != Lonchera.Conexion.CONECTADO) return
         val p = Avisos.plan(c) ?: return
         val ahora = System.currentTimeMillis()
-        if (ahora < p.envioMs) return
+        // 1 minuto antes: si está apagada, se prende para que esté lista
+        if (ahora < p.envioMs) { if (p.envioMs - ahora <= 60_000L && l.ultimoEstado?.estado == Protocolo.Estado.APAGADA) prenderSiHaceFalta(c, l); return }
         if (p.encender) {
             if (ahora > p.comidaMs - 3 * 60_000L) { Avisos.borrarPlan(c); return }
-            l.enviar(Protocolo.calentar(p.minutos, p.tempC))
+            l.enviarEncendida(Protocolo.calentar(p.minutos, p.tempC))
             Avisos.borrarPlan(c)
             Avisos.iniciarTrabajo(c, Protocolo.MODO_CALENTAR, p.minutos, ahora + p.minutos * 60_000L)
             Avisos.avisarPrendida(c, p.minutos)
@@ -47,21 +48,44 @@ object Tareas {
         }
         if (ahora > p.comidaMs - p.minutos * 60_000L) { Avisos.borrarPlan(c); return }
         l.sincronizarHora()
-        l.enviar(Protocolo.programado(p.minutos, p.tempC, horaMs(p.comidaMs)))
+        l.enviarEncendida(Protocolo.programado(p.minutos, p.tempC, horaMs(p.comidaMs)))
         Avisos.borrarPlan(c)
         Avisos.iniciarTrabajo(c, Protocolo.MODO_PROGRAMADO, p.minutos, p.comidaMs)
         Registro.anotar(c, "[fondo] Minutero mandado: comida ${Avisos.horaTexto(c, p.comidaMs)}, ${p.minutos} min")
     }
 
     /** Cada estado que manda la lonchera */
+    private var ultimoEncendido = 0L
+
     fun alEstado(c: Context, l: Lonchera, s: Protocolo.Status) {
         guardarFoto(c, s)
+        if (s.estado == Protocolo.Estado.APAGADA) prenderSiHaceFalta(c, l)
         val antes = estadoAntes
         estadoAntes = s.estado
         if ((antes == Protocolo.Estado.CALENTANDO || antes == Protocolo.Estado.PROGRAMADO) &&
             (s.estado == Protocolo.Estado.MANTENER || s.estado == Protocolo.Estado.LISTO)) Avisos.avisarComidaLista(c)
         sincronizar(c, l, s)
         planSiToca(c, l)
+    }
+
+    /**
+     * Si la lonchera está apagada y hay algo que hacer pronto (mandar el horario en 1 minuto o menos,
+     * o una comida programada que todavía no está lista), la app la prende sola.
+     */
+    fun prenderSiHaceFalta(c: Context, l: Lonchera) {
+        if (Compartido.enPrueba || l.conexion != Lonchera.Conexion.CONECTADO) return
+        val ahora = System.currentTimeMillis()
+        if (ahora - ultimoEncendido < 30_000L) return
+        val p = Avisos.plan(c)
+        val tr = Avisos.trabajo(c)
+        val planPronto = p != null && p.envioMs - ahora <= 60_000L
+        val comidaPendiente = tr != null && tr.listaMs > ahora && p == null
+        if (planPronto || comidaPendiente) {
+            ultimoEncendido = ahora
+            Registro.anotar(c, "[fondo] La lonchera está apagada" + (if (planPronto) " y en 1 minuto toca el horario" else " y hay una comida pendiente") + ": la prendo")
+            l.enviar(Protocolo.encender())
+            l.enviar(Protocolo.pedirEstado())
+        }
     }
 
     /** La lonchera rechazó un comando de trabajo */
@@ -112,7 +136,7 @@ object Tareas {
                     if (Avisos.laGuarda(tr.listaMs, tr.minutos, ahora) && tr.listaMs - ahora <= Protocolo.MAX_PROGRAMADO_MIN * 60_000L) {
                         Registro.anotar(c, "La lonchera no tiene el Minutero de las ${Avisos.horaTexto(c, tr.listaMs)}: se lo vuelvo a mandar")
                         l.sincronizarHora()
-                        l.enviar(Protocolo.programado(tr.minutos, temp, horaMs(tr.listaMs)))
+                        l.enviarEncendida(Protocolo.programado(tr.minutos, temp, horaMs(tr.listaMs)))
                         p.edit().putLong("trabajo_guardado", ahora).apply()
                     } else if (!Avisos.laGuarda(tr.listaMs, tr.minutos, ahora)) {
                         Registro.anotar(c, "Minutero perdido y ya muy cerca: plan B")
@@ -135,7 +159,11 @@ object Tareas {
     fun revisarTiempo(c: Context, l: Lonchera) {
         val p = Avisos.plan(c) ?: return
         val ahora = System.currentTimeMillis()
-        if (l.conexion == Lonchera.Conexion.CONECTADO) { planSiToca(c, l); return }
+        if (l.conexion == Lonchera.Conexion.CONECTADO) {
+            if (l.ultimoEstado?.estado == Protocolo.Estado.APAGADA) prenderSiHaceFalta(c, l)
+            planSiToca(c, l)
+            return
+        }
         if (!p.encender && ahora > p.limiteMs) {
             if (ahora < p.comidaMs - p.minutos * 60_000L - 60_000L) {
                 Avisos.guardarPlan(c, Avisos.Plan(p.comidaMs, p.minutos, p.tempC, encender = true))
@@ -233,7 +261,7 @@ class Vigilante : Service() {
             if (dir == null) { stopSelf(); return }
             if (l.conexion == Lonchera.Conexion.DESCONECTADO && l.bluetoothEncendido) l.conectar(dir, esperarCerca = true)
             Tareas.revisarTiempo(this@Vigilante, l)
-            main.postDelayed(this, 60_000)
+            main.postDelayed(this, 20_000)
         }
     }
 

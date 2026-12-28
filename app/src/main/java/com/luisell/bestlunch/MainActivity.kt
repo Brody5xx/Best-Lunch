@@ -730,7 +730,10 @@ class MainActivity : Activity() {
     }
 
     private fun mandar(b: ByteArray, okTexto: String) {
-        if (lonchera.conexion != Lonchera.Conexion.CONECTADO || !lonchera.enviar(b)) {
+        // los trabajos (no "parar") se mandan asegurando que la lonchera esté encendida
+        val esTrabajo = b.size > 3 && b[1] == 0x40.toByte() && b[2] == 0x00.toByte() && b[3] != 0x00.toByte()
+        val enviado = if (esTrabajo) lonchera.enviarEncendida(b) else lonchera.enviar(b)
+        if (lonchera.conexion != Lonchera.Conexion.CONECTADO || !enviado) {
             aviso(L.t("Primero conecta la lonchera", "Connect the lunch box first"))
             return
         }

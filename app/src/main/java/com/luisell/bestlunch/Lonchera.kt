@@ -284,6 +284,22 @@ class Lonchera(private val ctx: Context) {
 
     fun sincronizarHora() = enviar(Protocolo.sincronizarHora(Calendar.getInstance(), fahrenheit))
 
+    /**
+     * Manda un trabajo asegurándose de que la lonchera esté encendida:
+     * si está apagada, primero presiona encender, espera y después lo manda.
+     */
+    fun enviarEncendida(b: ByteArray): Boolean {
+        if (chEscribe == null) return false
+        if (ultimoEstado?.estado == Protocolo.Estado.APAGADA) {
+            log("La lonchera está apagada: la prendo antes de mandar")
+            enviar(Protocolo.encender())
+            main.postDelayed({ enviar(Protocolo.pedirEstado()) }, 1500)
+            main.postDelayed({ enviar(b) }, 3500)
+            return true
+        }
+        return enviar(b)
+    }
+
     /** Devuelve false si no está conectada */
     fun enviar(b: ByteArray): Boolean {
         if (chEscribe == null) return false
