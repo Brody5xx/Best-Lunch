@@ -25,7 +25,7 @@ class AvisosTest {
         val proxima = am.peekNextScheduledAlarm()
         assertNotNull(proxima)
         val tiempos = am.scheduledAlarms.map { it.triggerAtTime }.sorted()
-        assertEquals(listOf(comida - Avisos.VENTANA_MIN * 60_000L, comida - 5 * 60_000L, comida), tiempos)
+        assertEquals(listOf(comida - Avisos.VENTANA_MIN * 60_000L - 60_000L, comida - Avisos.VENTANA_MIN * 60_000L, comida - 5 * 60_000L, comida), tiempos)
         Avisos.borrarPlan(c)
         assertNull(Avisos.plan(c))
     }

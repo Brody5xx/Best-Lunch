@@ -35,8 +35,16 @@ object Tareas {
         if (l.conexion != Lonchera.Conexion.CONECTADO) return
         val p = Avisos.plan(c) ?: return
         val ahora = System.currentTimeMillis()
-        // 1 minuto antes: si está apagada, se prende para que esté lista
-        if (ahora < p.envioMs) { if (p.envioMs - ahora <= 60_000L && l.ultimoEstado?.estado == Protocolo.Estado.APAGADA) prenderSiHaceFalta(c, l); return }
+        // 1 minuto antes: se presiona encender para despertarla del standby
+        if (ahora < p.envioMs) {
+            if (p.envioMs - ahora <= 75_000L && prendidoPara != p.envioMs) {
+                prendidoPara = p.envioMs
+                Registro.anotar(c, "[fondo] 1 minuto antes del horario: presiono encender")
+                l.enviar(Protocolo.encender())
+                l.enviar(Protocolo.pedirEstado())
+            }
+            return
+        }
         if (p.encender) {
             if (ahora > p.comidaMs - 3 * 60_000L) { Avisos.borrarPlan(c); return }
             l.enviarEncendida(Protocolo.calentar(p.minutos, p.tempC))
@@ -47,7 +55,6 @@ object Tareas {
             return
         }
         if (ahora > p.comidaMs - p.minutos * 60_000L) { Avisos.borrarPlan(c); return }
-        l.sincronizarHora()
         l.enviarEncendida(Protocolo.programado(p.minutos, p.tempC, horaMs(p.comidaMs)))
         Avisos.borrarPlan(c)
         Avisos.iniciarTrabajo(c, Protocolo.MODO_PROGRAMADO, p.minutos, p.comidaMs)
@@ -56,6 +63,8 @@ object Tareas {
 
     /** Cada estado que manda la lonchera */
     private var ultimoEncendido = 0L
+    private var prendidoPara = 0L
+    private var ultimoReintento = 0L
 
     fun alEstado(c: Context, l: Lonchera, s: Protocolo.Status) {
         guardarFoto(c, s)
@@ -92,7 +101,16 @@ object Tareas {
     fun alResponder(c: Context, modo: Int, ok: Boolean) {
         if (ok || Compartido.enPrueba || modo != Protocolo.MODO_PROGRAMADO) return
         val tr = Avisos.trabajo(c) ?: return
-        if (tr.listaMs - System.currentTimeMillis() > (tr.minutos + 3) * 60_000L && Avisos.plan(c) == null) {
+        val ahora = System.currentTimeMillis()
+        // primer rechazo: puede que estuviera en standby; se presiona encender y se manda otra vez
+        if (ahora - ultimoReintento > 120_000L && Avisos.laGuarda(tr.listaMs, tr.minutos, ahora)) {
+            ultimoReintento = ahora
+            Registro.anotar(c, "[fondo] Rechazado: presiono encender y lo mando otra vez")
+            val l = Compartido.lonchera(c)
+            l.main.postDelayed({ l.enviarEncendida(Protocolo.programado(tr.minutos, temperatura(c), horaMs(tr.listaMs))) }, 1500)
+            return
+        }
+        if (tr.listaMs - ahora > (tr.minutos + 3) * 60_000L && Avisos.plan(c) == null) {
             val temp = temperatura(c)
             Avisos.guardarPlan(c, Avisos.Plan(tr.listaMs, tr.minutos, temp, encender = true))
             Registro.anotar(c, "[fondo] Rechazado: plan B, la app la prende a las " + Avisos.horaTexto(c, tr.inicioCalorMs))
@@ -135,7 +153,6 @@ object Tareas {
                     val temp = temperatura(c)
                     if (Avisos.laGuarda(tr.listaMs, tr.minutos, ahora) && tr.listaMs - ahora <= Protocolo.MAX_PROGRAMADO_MIN * 60_000L) {
                         Registro.anotar(c, "La lonchera no tiene el Minutero de las ${Avisos.horaTexto(c, tr.listaMs)}: se lo vuelvo a mandar")
-                        l.sincronizarHora()
                         l.enviarEncendida(Protocolo.programado(tr.minutos, temp, horaMs(tr.listaMs)))
                         p.edit().putLong("trabajo_guardado", ahora).apply()
                     } else if (!Avisos.laGuarda(tr.listaMs, tr.minutos, ahora)) {

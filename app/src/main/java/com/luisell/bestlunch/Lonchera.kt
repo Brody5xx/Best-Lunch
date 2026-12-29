@@ -58,7 +58,7 @@ class Lonchera(private val ctx: Context) {
     var ultimoEstado: Protocolo.Status? = null
         private set
 
-    private val main = Handler(Looper.getMainLooper())
+    val main = Handler(Looper.getMainLooper())
     private val adapter: BluetoothAdapter? =
         (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     private var gatt: BluetoothGatt? = null
@@ -285,19 +285,25 @@ class Lonchera(private val ctx: Context) {
     fun sincronizarHora() = enviar(Protocolo.sincronizarHora(Calendar.getInstance(), fahrenheit))
 
     /**
-     * Manda un trabajo asegurándose de que la lonchera esté encendida:
-     * si está apagada, primero presiona encender, espera y después lo manda.
+     * Manda un trabajo asegurándose de que la lonchera esté despierta.
+     * En standby la lonchera NO acepta horarios, así que primero se presiona "encender",
+     * se espera un momento y después se manda (con la hora sincronizada si es un Minutero).
+     * Si ya está trabajando (calentando, manteniendo, con Minutero) se manda directo.
      */
     fun enviarEncendida(b: ByteArray): Boolean {
         if (chEscribe == null) return false
-        if (ultimoEstado?.estado == Protocolo.Estado.APAGADA) {
-            log("La lonchera está apagada: la prendo antes de mandar")
-            enviar(Protocolo.encender())
-            main.postDelayed({ enviar(Protocolo.pedirEstado()) }, 1500)
-            main.postDelayed({ enviar(b) }, 3500)
-            return true
-        }
-        return enviar(b)
+        val e = ultimoEstado?.estado
+        val activa = e == Protocolo.Estado.CALENTANDO || e == Protocolo.Estado.MANTENER ||
+            e == Protocolo.Estado.PROGRAMADO || e == Protocolo.Estado.PAUSA
+        if (activa) return enviar(b)
+        log("Presiono encender antes de mandar el trabajo")
+        enviar(Protocolo.encender())
+        val esMinutero = b.size > 3 && b[1] == 0x40.toByte() && b[2] == 0x00.toByte() && b[3] == Protocolo.MODO_PROGRAMADO.toByte()
+        main.postDelayed({
+            if (esMinutero) sincronizarHora()
+            enviar(b)
+        }, 2500)
+        return true
     }
 
     /** Devuelve false si no está conectada */

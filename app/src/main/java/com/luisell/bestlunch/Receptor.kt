@@ -39,6 +39,7 @@ class Receptor : BroadcastReceiver() {
             "com.luisell.bestlunch.${Avisos.TIPO_CASI}" -> Avisos.avisarCasiLista(c)
             // la conexión automática se encarga de mandarlo en cuanto la lonchera esté cerca
             "com.luisell.bestlunch.${Avisos.TIPO_ENVIAR}" -> Vigilante.iniciar(c)
+            "com.luisell.bestlunch.${Avisos.TIPO_PRENDER}" -> Vigilante.iniciar(c)
         }
     }
 }

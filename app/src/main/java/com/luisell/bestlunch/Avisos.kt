@@ -25,6 +25,7 @@ object Avisos {
     const val TIPO_LISTA = "lista"
     const val TIPO_ENVIAR = "enviar"
     const val TIPO_CASI = "casi"
+    const val TIPO_PRENDER = "prender"
     const val ID_CASI = 5
     const val MINUTOS_ANTES = 5
 
@@ -118,7 +119,7 @@ object Avisos {
     fun reponer(c: Context) {
         val p = prefs(c)
         val ahora = System.currentTimeMillis()
-        for (tipo in listOf(TIPO_LISTA, TIPO_ENVIAR, TIPO_CASI)) {
+        for (tipo in listOf(TIPO_LISTA, TIPO_ENVIAR, TIPO_CASI, TIPO_PRENDER)) {
             val t = p.getLong("alarma_$tipo", 0L)
             if (t > ahora) programar(c, tipo, t)
             else if (t != 0L && tipo == TIPO_ENVIAR) programar(c, tipo, ahora + 5000)
@@ -266,6 +267,9 @@ object Avisos {
             .putBoolean("plan_encender", plan.encender)
             .apply()
         programar(c, TIPO_ENVIAR, plan.envioMs)
+        // 1 minuto antes se despierta la lonchera (en standby no acepta el horario)
+        if (plan.envioMs - 60_000L > System.currentTimeMillis() + 5_000L) programar(c, TIPO_PRENDER, plan.envioMs - 60_000L)
+        else cancelar(c, TIPO_PRENDER)
         iniciarTrabajo(c, Protocolo.MODO_PROGRAMADO, plan.minutos, plan.comidaMs)
     }
 
@@ -279,6 +283,7 @@ object Avisos {
     fun borrarPlan(c: Context) {
         prefs(c).edit().remove("plan_comida").remove("plan_min").remove("plan_temp").remove("plan_encender").apply()
         cancelar(c, TIPO_ENVIAR)
+        cancelar(c, TIPO_PRENDER)
     }
 
     // ---------- Horario fijo (todos los días que elijas) ----------
